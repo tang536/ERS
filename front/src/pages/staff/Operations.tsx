@@ -436,7 +436,7 @@ export default function Operations() {
         <>
           <div className="field-hint">券只抵扣租金，不可叠加；停用后已领取的仍可用至有效期。</div>
           <div className="table-wrap">
-            <table className="data-table nowrap-table">
+            <table className="data-table nowrap-table coupon-table">
               <thead>
                 <tr>
                   <th>券名称</th><th>抵扣</th><th>门槛</th><th>兑换码</th><th className="col-hide-md">有效期</th>
