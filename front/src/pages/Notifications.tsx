@@ -14,12 +14,6 @@ const LEVEL_ICON: Record<string, IconName> = {
   info: 'info',
 }
 
-/**
- * 消息中心。
- *
- * 不是顶栏「消息通知」下拉面板的放大版：这里按未读/分类筛选、按日期分组，
- * 保留完整正文和可点击的去处理入口，客服回复、退款、订单提醒都能回看。
- */
 export default function Notifications() {
   const { user } = useAuth()
   const { toast } = useUI()

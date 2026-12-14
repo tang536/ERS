@@ -5,22 +5,13 @@ import { useAsyncAction, errMessage } from '@/hooks/useAsyncAction'
 import Icon from '@/components/Icon'
 import type { MemberRights } from '@/types'
 
-/**
- * 折扣用**字符串**存中间态，不要存 number。
- * 原因：输入框清空时 `parseFloat('')` 得 NaN，受控 `value={NaN}` 会让 React 报
- * 「Received NaN for the value attribute」，而且清空后无法再输入（值恒为 NaN）。
- * 字符串原样保存草稿，提交时再 Number() 转换（见 validate / handleSave）。
- */
 const emptyForm = () => ({ memberLevel: '', discount: '0.9', minRentCount: '' as string, purchasePrice: '' as string, rightsDesc: '' })
 
-/** 权益说明若只是把折扣换个写法（如 7.5 折 / 75折），不再重复展示 */
 function nonDuplicateRights(desc: string | null | undefined, discount: number) {
   const text = (desc || '').trim()
   if (!text) return '—'
   const normalized = text.replace(/[。.\s]/g, '')
-  // 折扣列已经把「不打折」讲清楚，权益说明再写「无折扣」就是重复
   if (discount >= 1 && /^(无折扣|不打折|10折|100折)$/.test(normalized)) return '—'
-  // 同一个折扣的不同写法：7.5 折 / 75 折 / 5 折 / 50 折
   const numeric = normalized.match(/^(\d+)折$/)
   if (numeric && discount < 1) {
     const n = Number(numeric[1])
@@ -29,21 +20,12 @@ function nonDuplicateRights(desc: string | null | undefined, discount: number) {
   return text
 }
 
-/**
- * 会员管理（管理员）：只做一件事——维护「会员类型」（权益表 member_rights）。
- *
- * 职责边界（与客户管理分工）：
- *   - 本页：类型的增改（等级名 / 折扣 / 门槛 / 权益说明），是全系统折扣的唯一真源；
- *     折扣与购买价即改即生效（3NF：客户档案只存等级名，折扣按等级关联本表，无需同步档案）。
- *   - 客户管理页：具体顾客的会员等级调整（含已注销客户的纠错性调整）与会员记录查看。
- */
 export default function Members() {
   const { toast, confirm } = useUI()
   const [list, setList] = useState<MemberRights[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  // 新增 / 编辑弹窗（复用一个表单；编辑时等级名锁定）
   const [editing, setEditing] = useState<{ row: MemberRights | null } | null>(null)
   const [form, setForm] = useState(emptyForm())
   const [formError, setFormError] = useState('')
@@ -66,8 +48,6 @@ export default function Members() {
 
   useEffect(() => { load() }, [load])
 
-  // 会员默认价格（系统配置 member_default_price）：新增会员类型时「购买价」预填该值，
-  // 管理员可改可清空（清空 = 未开放购买）。加载失败静默——表单仍可手动填价
   const [defaultPrice, setDefaultPrice] = useState('')
   useEffect(() => {
     configApi.list()
@@ -75,7 +55,7 @@ export default function Members() {
         const row = (res.data || []).find((c: any) => c.configKey === 'member_default_price')
         if (row) setDefaultPrice(String(row.configValue ?? ''))
       })
-      .catch(() => { /* 非管理员或网络异常时保持空，不影响本页主功能 */ })
+      .catch(() => {  })
   }, [])
 
   const refreshAct = useAsyncAction()
@@ -217,7 +197,7 @@ export default function Members() {
         等级折扣变更即刻生效：客户档案只存等级名，计价时按等级关联本表取折扣。
       </p>
 
-      {/* 新增 / 编辑会员类型 */}
+      {}
       {editing && (
         <div className="modal-overlay" onClick={() => setEditing(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>

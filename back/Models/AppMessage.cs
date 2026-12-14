@@ -5,11 +5,9 @@ using ERental.Data;
 
 namespace ERental.Models;
 
-///<summary>通用消息表（统一通知中心），顾客事件通知与工作人员预警消息共用一张表</summary>
 [Table("message")]
 public class AppMessage
 {
-    //接收人类型与字段长度上限
     private const string TypeCustomer = "customer";
     private const string TypeStaff = "staff";
     private const int MaxRefType = 20;
@@ -23,21 +21,17 @@ public class AppMessage
     [Column("message_id")]
     public int MessageId { get; init; }
 
-    ///<summary>接收人类型：customer/staff</summary>
     [Required, MaxLength(10)]
     [Column("receiver_type")]
     public string ReceiverType { get; init; } = string.Empty;
 
-    ///<summary>接收人 ID：customer 时为 customer_id；staff 时为 system_user.user_id</summary>
     [Column("receiver_id")]
     public int ReceiverId { get; init; }
 
-    ///<summary>业务类型（稳定可复现，便于按场景筛选与统计）：顾客侧</summary>
     [Required, MaxLength(MaxRefType)]
     [Column("ref_type")]
     public string RefType { get; init; } = string.Empty;
 
-    ///<summary>业务实体 ID（如订单号/车辆ID）</summary>
     [MaxLength(MaxRefId)]
     [Column("ref_id")]
     public string? RefId { get; init; }
@@ -46,22 +40,18 @@ public class AppMessage
     [Column("title")]
     public string Title { get; private set; } = string.Empty;
 
-    ///<summary>消息正文</summary>
     [MaxLength(MaxContent)]
     [Column("content")]
     public string Content { get; private set; } = string.Empty;
 
-    ///<summary>预警级别（员工侧预警用）：danger/warning/info/success</summary>
     [MaxLength(MaxLevel)]
     [Column("level")]
     public string? Level { get; private set; }
 
-    ///<summary>点击后跳转的前端路由（如 /orders、/my-orders）</summary>
     [MaxLength(MaxLink)]
     [Column("link")]
     public string? Link { get; private set; }
 
-    ///<summary>是否已读（0=未读，1=已读）：只能经 MarkRead 改写，保证与 ReadAt 同时落地</summary>
     [Column("is_read")]
     public bool IsRead { get; private set; }
 
@@ -71,11 +61,9 @@ public class AppMessage
     [Column("read_at")]
     public DateTime? ReadAt { get; private set; }
 
-    ///<summary>忽略时间（员工侧「删除」通知=软删）：非空即对该接收人隐藏</summary>
     [Column("dismissed_at")]
     public DateTime? DismissedAt { get; private set; }
 
-    ///<summary>站内消息</summary>
     public static AppMessage Create(
         (string ReceiverType, int ReceiverId) receiver,
         (string RefType, string? RefId) biz,
@@ -108,7 +96,6 @@ public class AppMessage
         };
     }
 
-    ///<summary>同一条业务通知再次推送时刷新正文（幂等 upsert 的「已存在」分支）</summary>
     public void Refresh(string title, string content, string? level, string? link, bool keepReadState = false)
     {
         var contentChanged = !string.Equals(Title, Clip(title, MaxTitle), StringComparison.Ordinal)
@@ -123,10 +110,9 @@ public class AppMessage
 
         IsRead = false;
         ReadAt = null;
-        CreatedAt = AppClock.Now;//内容变了就重新排到收件箱顶部
+        CreatedAt = AppClock.Now;
     }
 
-    ///<summary>标记已读</summary>
     public void MarkRead(DateTime? at = null)
     {
         if (IsRead) return;
@@ -134,7 +120,6 @@ public class AppMessage
         ReadAt = at ?? AppClock.Now;
     }
 
-    ///<summary>忽略（软删）：只写一次忽略时间，重复点击不改变原有排序位置</summary>
     public void Dismiss(DateTime? at = null)
     {
         if (DismissedAt.HasValue) return;

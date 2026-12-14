@@ -7,30 +7,20 @@ namespace ERental.Services;
 
 public class CustomerService(AppDbContext db, LogService log)
 {
-    ///<summary>客户不存在时的统一提示</summary>
     private const string MsgCustomerNotFound = "客户不存在";
 
     private readonly AppDbContext _db = db;
     private readonly LogService _log = log;
 
-    ///<summary>客户列表：折扣由权益表实时补齐后直接投影为响应 DTO，实体不出服务层；最多 <see cref="Paging.MaxUnpagedRows"/> 条</summary>
     public async Task<List<CustomerDto>> GetAll(string? keyword = null)
     {
         var list = await BuildQuery(keyword).OrderByDescending(c => c.CreateTime).Take(Paging.MaxUnpagedRows).ToListAsync();
-        await MemberDiscountLookup.FillAsync(_db, list);//3NF：展示折扣按等级关联，出参字段名不变
+        await MemberDiscountLookup.FillAsync(_db, list);
         var dtos = list.Select(CustomerDto.From).ToList();
         await FillCreditAsync(dtos);
         return dtos;
     }
 
-    ///<summary>
-    /// 给当前页客户补上信用标签：历史逾期次数 / 累计损坏赔付 / 补缴未清笔数。
-    ///
-    /// 为什么不落成表：这三项完全能从结算视图现算，落表就得维护双份口径
-    /// （顾客付清补缴后要回来改标记，漏一次就是一条永远清不掉的欠款）。
-    /// 一页只有 20 个人，一次只读查询 + 内存分组，代价远小于一致性风险。
-    /// 口径只算「已结算」的单据：还在租的订单逾期尚未定性，不该提前给顾客扣分。
-    /// </summary>
     private async Task FillCreditAsync(List<CustomerDto> dtos)
     {
         if (dtos.Count == 0) return;
@@ -50,14 +40,11 @@ public class CustomerService(AppDbContext db, LogService log)
         }
     }
 
-    ///<summary>分页查询（管理端客户台账）：pageSize≤0 时等价于全量</summary>
     public async Task<(List<CustomerDto> Items, int Total)> GetPaged(string? keyword, string? level, string? accountStatus, string? profile, int page, int pageSize)
     {
         var q = BuildQuery(keyword);
         if (!string.IsNullOrEmpty(level)) q = q.Where(c => c.MemberLevel == level);
         if (!string.IsNullOrEmpty(accountStatus)) q = q.Where(c => c.AccountStatus == accountStatus);
-        //资料完善度是派生条件（身份证 + 电话是否齐全），原先只能在前端对当前页筛，
-        //分页后那样筛会让总数与实际条数对不上，所以在这里下推成查询条件
         if (profile == "completed")
             q = q.Where(c => c.IdCard != null && c.IdCard != "" && c.ContactPhone != null && c.ContactPhone != "");
         else if (profile == "incomplete")
@@ -74,7 +61,6 @@ public class CustomerService(AppDbContext db, LogService log)
         return (dtos, total);
     }
 
-    ///<summary>客户列表的公共过滤条件（关键字命中姓名/账号/身份证/电话），全量与分页共用</summary>
     private IQueryable<Customer> BuildQuery(string? keyword)
     {
         var q = _db.Customers.AsQueryable();
@@ -102,7 +88,6 @@ public class CustomerService(AppDbContext db, LogService log)
         if (!Validators.IsPhoneOrEmpty(dto.ContactPhone)) throw new BusinessException("手机号格式不正确");
         if (await _db.Customers.AnyAsync(x => x.IdCard == idCard)) throw new BusinessException("身份证号已存在");
 
-        //customer.login_account 带唯一索引
         string? account = null;
         if (!string.IsNullOrWhiteSpace(dto.LoginAccount))
         {
@@ -111,14 +96,11 @@ public class CustomerService(AppDbContext db, LogService log)
             if (await _db.Customers.AnyAsync(x => x.LoginAccount == account)) throw new BusinessException("该用户名已被注册，请更换");
         }
 
-        //实体只能用工厂构造，setter 不再对外暴露
         var c = Customer.WalkIn(dto.FullName, idCard, dto.ContactPhone);
         c.AssignLoginAccount(account);
 
-        //3NF：客户档案只存等级名，折扣唯一真源在权益表（读取时关联），不再冗余写入
         var level = string.IsNullOrWhiteSpace(dto.MemberLevel) ? "普通会员" : dto.MemberLevel.Trim();
         var right = await _db.MemberRights.AsNoTracking().FirstOrDefaultAsync(m => m.MemberLevel == level);
-        //显式指定的等级必须已维护：静默回落到「普通会员」会让前台以为选了金卡、实际按原价开单
         if (right == null && !string.Equals(level, "普通会员", StringComparison.Ordinal))
             throw new BusinessException($"会员等级「{level}」未在会员管理中维护，请先在「会员管理」中建立该等级");
         if (right != null) c.ChangeMemberLevel(right);
@@ -126,7 +108,6 @@ public class CustomerService(AppDbContext db, LogService log)
         _db.Customers.Add(c);
         await _db.SaveChangesAsync();
         c.SetMemberDiscount(await MemberDiscountLookup.OfLevelAsync(_db, c.MemberLevel));
-        //建档留痕：客户档案是后续开单、结算、退款的依据，谁在什么时候建的必须可查
         await _log.WriteLog(null, $"新增客户档案（{c.FullName}，客户ID {c.CustomerId}）", "客户管理", "成功");
         return CustomerDto.From(c);
     }
@@ -135,7 +116,6 @@ public class CustomerService(AppDbContext db, LogService log)
     {
         var exist = await _db.Customers.FindAsync(id) ?? throw new BusinessException(MsgCustomerNotFound);
 
-        //乐观并发：以提交方打开编辑时的版本号为基准
         _db.Entry(exist).Property(x => x.Version).OriginalValue = dto.Version;
 
         if (!string.IsNullOrWhiteSpace(dto.IdCard))
@@ -146,10 +126,8 @@ public class CustomerService(AppDbContext db, LogService log)
         }
         if (!string.IsNullOrWhiteSpace(dto.ContactPhone) && !Validators.IsPhone(dto.ContactPhone.Trim())) throw new BusinessException("手机号格式不正确");
 
-        //只有非空字段会被写入，与前端「只提交改过的项」一致
         exist.UpdateProfile(dto.FullName, dto.IdCard, dto.ContactPhone);
 
-        //会员等级调整（客户管理页承担）：等级必须已在权益表维护
         var oldLevel = exist.MemberLevel;
         var level = string.IsNullOrWhiteSpace(dto.MemberLevel) ? oldLevel : dto.MemberLevel.Trim();
         var right = await _db.MemberRights.AsNoTracking().FirstOrDefaultAsync(m => m.MemberLevel == level) ?? throw new BusinessException($"会员等级「{level}」不存在，请先在会员管理中维护该类型");
@@ -165,7 +143,6 @@ public class CustomerService(AppDbContext db, LogService log)
             throw new BusinessException("该客户档案刚被其他人员修改，请刷新列表后重试");
         }
 
-        //等级变化给客户维度留痕：操作人写员工 ID（顾客自助改资料时为 null）
         if (oldLevel != exist.MemberLevel)
             await _log.WriteLog(operatorId, $"会员等级调整：{oldLevel} → {exist.MemberLevel}，折扣 {right.Discount * 10:0.#} 折（工作人员办理，含已注销客户）", "会员管理", "成功", customerId: id);
     }
@@ -174,7 +151,6 @@ public class CustomerService(AppDbContext db, LogService log)
     {
         var c = await _db.Customers.FindAsync(id) ?? throw new BusinessException(MsgCustomerNotFound);
 
-        //rental_order 的外键是 ON DELETE CASCADE
         var orderCount = await _db.RentalOrders.CountAsync(o => o.CustomerId == id);
         if (orderCount > 0) throw new BusinessException($"客户「{c.FullName}」名下有 {orderCount} 条租赁订单，历史数据不可删除；如需停用账号请改用「注销」");
 
@@ -189,7 +165,6 @@ public class CustomerService(AppDbContext db, LogService log)
         }
     }
 
-    ///<summary>客户消费记录</summary>
     public async Task<CustomerRecordsDto> GetRecordsAsync(int id, DateTime? from, DateTime? to, string? status)
     {
         var c = await _db.Customers.AsNoTracking().FirstOrDefaultAsync(x => x.CustomerId == id) ?? throw new BusinessException(MsgCustomerNotFound);
@@ -220,7 +195,6 @@ public class CustomerService(AppDbContext db, LogService log)
             .ToListAsync();
 
         var orderIds = orders.Select(o => o.OrderId).ToList();
-        //空列表不要走 Contains：EF 仍会生成一个恒假条件，白白多一次往返
         List<PayRow> pays = [];
         if (orderIds.Count > 0)
         {
@@ -252,7 +226,6 @@ public class CustomerService(AppDbContext db, LogService log)
                 TotalRent = o.TotalRent,
                 Deposit = o.Deposit,
                 OrderStatus = o.OrderStatus,
-                //已付金额=钱到过账的支付（含结算后退押金变成「部分退款」的记录）：只数「已支付」会让已完结订单显示「已付 ¥0」
                 PaidAmount = Math.Round(ps.Where(p => PayStatuses.IsMoneyArrived(p.PayStatus)).Sum(p => p.PayAmount), 2),
                 RefundAmount = Math.Round(ps.Sum(p => p.RefundAmount), 2),
                 PayTypes = string.Join(" / ", ps.Where(p => PayStatuses.IsMoneyArrived(p.PayStatus) && !string.IsNullOrWhiteSpace(p.PayType)).Select(p => p.PayType).Distinct()),
@@ -275,7 +248,6 @@ public class CustomerService(AppDbContext db, LogService log)
         };
     }
 
-    ///<summary>支付流水投影</summary>
     private sealed class PayRow
     {
         public int OrderId { get; init; }

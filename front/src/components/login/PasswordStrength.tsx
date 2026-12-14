@@ -1,11 +1,3 @@
-/**
- * 注册密码强度提示。
- *
- * 后端 Validators.IsStrongPassword 是权威（≥8 位且同时含字母与数字），
- * 这里不另立一套更严格的“硬门槛”，只把同一句话拆成可勾选的清单，
- * 并在用户输入时给出弱/中/强三档反馈；
- * 强度评分多出的大小写与符号属于“加分项”，不会阻止提交。
- */
 export default function PasswordStrength({ password }: { password: string }) {
   const hasLength = password.length >= 8
   const hasLetter = /[A-Za-z]/.test(password)
@@ -13,7 +5,6 @@ export default function PasswordStrength({ password }: { password: string }) {
   const hasMixedCase = /[a-z]/.test(password) && /[A-Z]/.test(password)
   const hasSymbol = /[^A-Za-z0-9]/.test(password)
 
-  // 0-5 分：长度、字母、数字是底线 3 分；大小写混合、符号各加 1 分
   const score = (hasLength ? 1 : 0) + (hasLetter ? 1 : 0) + (hasDigit ? 1 : 0)
     + (hasMixedCase ? 1 : 0) + (hasSymbol ? 1 : 0)
   const level = score <= 2 ? 0 : score <= 4 ? 1 : 2

@@ -1,6 +1,5 @@
 namespace ERental.Services;
 
-///<summary>ref_type</summary>
 internal static class NotificationCategories
 {
     public static string Of(string? refType) => refType switch

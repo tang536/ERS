@@ -28,13 +28,6 @@ interface CalendarVehicle {
   slots: Slot[]
 }
 
-
-
-/**
- * 车辆可用日历：按时间窗查看每台车已有的「待支付 / 已支付 / 租赁中」档期。
- * 柜台开单前先看一眼，避免把同一台车在同一时段卖两次；后端 calendar 接口
- * 已按租期重叠计算，这里只负责展示，不做二次推断。
- */
 export default function VehicleCalendarModal({ onClose }: VehicleCalendarModalProps) {
   const { toast } = useUI()
   const [from, setFrom] = useState(todayInput())

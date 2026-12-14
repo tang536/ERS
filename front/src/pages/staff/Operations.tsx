@@ -11,7 +11,6 @@ import { CouponCampaignPanel, GroupVoucherPanel } from './components/OpsExtAsset
 
 type Tab = 'coupon' | 'addon' | 'approval' | 'ticket' | 'pricing'
 
-/** 优惠券表单：时间为 datetime-local 值，提交时原样传后端（后端按本地时间解析） */
 interface CouponForm {
   name: string
   amount: string
@@ -20,11 +19,8 @@ interface CouponForm {
   validTo: string
   totalQty: string
   perLimit: string
-  /** 兑换码：顾客在顾客端输入即可领券，留空表示不开放口令领取 */
   redeemCode: string
-  /** 是否开放兑换 */
   redeemOpen: boolean
-  /** 券图片（/uploads/coupon/…）；空串表示无图 */
   imageUrl: string
 }
 
@@ -43,7 +39,6 @@ const emptyCouponForm = (): CouponForm => ({
 
 const emptyAddonForm = () => ({ name: '', price: '', unit: '一次性', description: '', sortNo: '0', imageUrl: '', stockQty: '-1', lowStockThreshold: '0' })
 
-/** 图片选择器：上传接口返回 /uploads/… 相对 URL，表单只保存这个地址 */
 function ImagePicker({
   value, uploading, hint, onPick, onClear,
 }: {
@@ -95,12 +90,6 @@ function ImagePicker({
   )
 }
 
-/**
- * 运营配置（券 + 增值服务）。
- *
- * 券只抵租金、不抵押金，一单最多用一张；增值服务按下单时的名称与单价快照计入订单总额。
- * 这两个模块都是管理员维护的经营参数，前台只在下单页选用，不在此处修改。
- */
 export default function Operations() {
   const { toast, confirm } = useUI()
   const [tab, setTab] = useState<Tab>('coupon')
@@ -108,14 +97,12 @@ export default function Operations() {
   const [addons, setAddons] = useState<AddonItem[]>([])
   const [loading, setLoading] = useState(true)
 
-  // ===== 券 =====
   const [couponModal, setCouponModal] = useState(false)
   const [editCouponId, setEditCouponId] = useState<number | null>(null)
   const [couponForm, setCouponForm] = useState<CouponForm>(emptyCouponForm())
   const [couponErrors, setCouponErrors] = useState<Record<string, string>>({})
   const [couponUploading, setCouponUploading] = useState(false)
 
-  // 发券
   const [grantCoupon, setGrantCoupon] = useState<Coupon | null>(null)
   const [grantAll, setGrantAll] = useState(true)
   const [grantKeyword, setGrantKeyword] = useState('')
@@ -123,7 +110,6 @@ export default function Operations() {
   const [grantSelected, setGrantSelected] = useState<Set<number>>(new Set())
   const [granting, setGranting] = useState(false)
 
-  // ===== 增值服务 =====
   const [addonModal, setAddonModal] = useState(false)
   const [editAddonId, setEditAddonId] = useState<number | null>(null)
   const [addonForm, setAddonForm] = useState(emptyAddonForm())
@@ -153,7 +139,6 @@ export default function Operations() {
     Promise.all([loadCoupons(), loadAddons()]).finally(() => setLoading(false))
   }, [])
 
-  // 发券弹窗打开时按关键词搜索顾客（只在需要选人时请求）
   useEffect(() => {
     if (!grantCoupon || grantAll) return
     let alive = true
@@ -167,7 +152,6 @@ export default function Operations() {
 
   const activeCoupons = useMemo(() => coupons.filter(c => c.status === '启用').length, [coupons])
 
-  // ===== 券：新增 / 编辑 =====
   const openCouponAdd = () => {
     setEditCouponId(null)
     setCouponForm(emptyCouponForm())
@@ -272,7 +256,6 @@ export default function Operations() {
     }
   }
 
-  // ===== 券：发券 =====
   const openGrant = (c: Coupon) => {
     setGrantCoupon(c)
     setGrantAll(true)
@@ -303,7 +286,6 @@ export default function Operations() {
     }
   }
 
-  // ===== 增值服务 =====
   const openAddonAdd = () => {
     setEditAddonId(null)
     setAddonForm(emptyAddonForm())
@@ -547,7 +529,7 @@ export default function Operations() {
         </>
       )}
 
-      {/* ===== 券：新增 / 编辑 ===== */}
+      {}
       {couponModal && (
         <div className="modal-overlay" onClick={() => setCouponModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -634,7 +616,7 @@ export default function Operations() {
                 </div>
               </div>
 
-              {/* 兑换码：顾客自己在顾客端领券的口令。码与开关分开，方便先发码给老顾客、后开放领取 */}
+              {}
               <div className="form-row">
                 <div className="form-group">
                   <label>兑换码</label>
@@ -673,7 +655,7 @@ export default function Operations() {
         </div>
       )}
 
-      {/* ===== 券：发券 ===== */}
+      {}
       {grantCoupon && (
         <div className="modal-overlay" onClick={() => setGrantCoupon(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -739,7 +721,7 @@ export default function Operations() {
         </div>
       )}
 
-      {/* ===== 增值服务：新增 / 编辑 ===== */}
+      {}
       {addonModal && (
         <div className="modal-overlay" onClick={() => setAddonModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>

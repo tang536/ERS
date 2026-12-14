@@ -20,23 +20,18 @@ public class LogController(LogService svc, BackupService backup, LogArchiveServi
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
     private string? ClientIp => Services.ClientIp.Resolve(HttpContext);
 
-    ///<summary>耗时文案</summary>
     private static string Elapsed(long ms) => ms < 1000 ? $"{ms}ms" : $"{ms / 1000.0:0.0}s";
 
-    ///<summary>操作日志查询</summary>
     [HttpGet]
-    public async Task<IActionResult> GetOperationLogs(int page = 1, int size = 20, int? userId = null, DateTime? from = null, DateTime? to = null, string? module = null, string? result = null, string? keyword = null) //NOSONAR S107：这 8 个形参是 HTTP 查询契约，前端逐个传 query 参数；若合并成值元组，ASP.NET Core 无法把 query string 绑定到元组元素，筛选会整体失效
+    public async Task<IActionResult> GetOperationLogs(int page = 1, int size = 20, int? userId = null, DateTime? from = null, DateTime? to = null, string? module = null, string? result = null, string? keyword = null)
     {
-        //只为消除服务层的参数数量问题在这里装元组
         var (total, items) = await _svc.GetAll((page, size, userId, from, to, module, result, keyword));
         return Ok(new ApiResponse<object> { Data = new { Total = total, Page = page, Size = size, Items = items } });
     }
 
-    ///<summary>日志里实际出现过的操作模块</summary>
     [HttpGet("modules")]
     public async Task<IActionResult> GetLogModules() => Ok(new ApiResponse<List<string>> { Data = await _svc.GetModules() });
 
-    ///<summary>数据库备份</summary>
     [HttpPost("backup")]
     public async Task<IActionResult> BackupDatabase()
     {
@@ -65,12 +60,10 @@ public class LogController(LogService svc, BackupService backup, LogArchiveServi
         }
     }
 
-    ///<summary>备份文件列表（新的在前），供管理员下载或选择恢复点</summary>
     [HttpGet("backups")]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
     public IActionResult GetBackupFiles() => Ok(new ApiResponse<object> { Data = _backup.ListFiles() });
 
-    ///<summary>手动触发日志归档：先写 JSONL 落盘，成功后才删除库内到期记录</summary>
     [HttpPost("archive")]
     public async Task<IActionResult> ArchiveLogs(int? retentionDays = null)
     {
@@ -91,11 +84,9 @@ public class LogController(LogService svc, BackupService backup, LogArchiveServi
         }
     }
 
-    ///<summary>最近一次备份可恢复性校验结果；没有校验过时 Data 为 null</summary>
     [HttpGet("backups/verify-state")]
     public IActionResult GetBackupVerifyState() => Ok(new ApiResponse<object> { Data = _backup.ReadVerifyState() });
 
-    ///<summary>手动校验指定备份：解密 + 解析 + 核对表清单与行数，不导入当前库</summary>
     [HttpPost("backups/{fileName}/verify")]
     public async Task<IActionResult> VerifyBackup(string fileName)
     {
@@ -110,14 +101,12 @@ public class LogController(LogService svc, BackupService backup, LogArchiveServi
         }
         catch (Exception ex)
         {
-            // 校验失败也落快照：/health 需要知道「最新一次校验没通过」，而不是继续沿用上一次的成功结果
             _backup.SaveVerifyState(new BackupVerifyState(Path.GetFileName(fileName), AppClock.Now, false, 0, 0, ex.GetType().Name));
             await _svc.WriteLog(CurrentUserId, $"备份 {Path.GetFileName(fileName)} 校验失败（{ex.GetType().Name}）", "系统管理", "失败", ClientIp);
             return BadRequest(new ApiResponse<object> { Code = 400, Message = $"备份校验失败：{ErrorText.Safe(ex)}", Success = false });
         }
     }
 
-    ///<summary>下载备份文件</summary>
     [HttpGet("backups/{fileName}/download")]
     public async Task<IActionResult> DownloadBackupFile(string fileName)
     {
@@ -133,7 +122,6 @@ public class LogController(LogService svc, BackupService backup, LogArchiveServi
         }
     }
 
-    ///<summary>用备份恢复数据库</summary>
     [HttpPost("restore")]
     public async Task<IActionResult> RestoreDatabase([FromBody] RestoreRequest req)
     {

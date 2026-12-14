@@ -4,12 +4,6 @@ using ERental.Data;
 
 namespace ERental.Models;
 
-// ═══════════════════════════════════════════════════════════════
-// 运营扩展（第二批）：预约、还车预登记、评价、客服、推荐、企业客户、
-// 门店、电池、保险/事故、车辆成本、备件、动态定价、团购、API Key、GPS
-// 原则：不修改既有核心表，全部用独立表 + 外键 ID 关联，避免老库迁移风险。
-// ═══════════════════════════════════════════════════════════════
-
 [Table("store")]
 public class Store
 {
@@ -21,7 +15,6 @@ public class Store
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
 }
 
-/// <summary>车辆归属门店：一车一店，独立映射表，避免给 vehicle 加列。</summary>
 [Table("vehicle_store")]
 public class VehicleStore
 {
@@ -41,7 +34,6 @@ public class Appointment
     [Column("appoint_time")] public DateTime AppointTime { get; set; }
     [MaxLength(30), Column("contact_phone")] public string? ContactPhone { get; set; }
     [MaxLength(300), Column("note")] public string? Note { get; set; }
-    /// <summary>待确认 / 已确认 / 已到店 / 已取消</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "待确认";
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
 }
@@ -56,7 +48,6 @@ public class ReturnRequest
     [Column("mileage")] public int Mileage { get; set; }
     [Column("battery_percent")] public int BatteryPercent { get; set; }
     [MaxLength(300), Column("note")] public string? Note { get; set; }
-    /// <summary>待处理 / 已受理 / 已取消</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "待处理";
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
     [Column("handle_time")] public DateTime? HandleTime { get; set; }
@@ -84,7 +75,6 @@ public class SupportTicket
     [Column("order_id")] public int? OrderId { get; set; }
     [MaxLength(30), Column("category")] public string Category { get; set; } = "其他";
     [Required, MaxLength(500), Column("content")] public string Content { get; set; } = string.Empty;
-    /// <summary>待处理 / 处理中 / 已回复 / 已关闭</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "待处理";
     [Column("handler_id")] public int? HandlerId { get; set; }
     [MaxLength(500), Column("reply")] public string? Reply { get; set; }
@@ -103,7 +93,6 @@ public class Referral
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
 }
 
-/// <summary>客户信用/企业/实名扩展：不往 customer 表加列，按 customer_id 一对一挂接。</summary>
 [Table("customer_credit_profile")]
 public class CustomerCreditProfile
 {
@@ -128,7 +117,6 @@ public class Battery
     [Required, MaxLength(40), Column("serial_no")] public string SerialNo { get; set; } = string.Empty;
     [Column("health_percent")] public int HealthPercent { get; set; } = 100;
     [Column("cycle_count")] public int CycleCount { get; set; }
-    /// <summary>在用 / 备用 / 维修 / 报废</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "在用";
     [Column("last_check_time")] public DateTime? LastCheckTime { get; set; }
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
@@ -159,7 +147,6 @@ public class AccidentRecord
     [Required, MaxLength(500), Column("description")] public string Description { get; set; } = string.Empty;
     [Column("loss_amount", TypeName = "decimal(10,2)")] public decimal LossAmount { get; set; }
     [Column("claim_amount", TypeName = "decimal(10,2)")] public decimal ClaimAmount { get; set; }
-    /// <summary>待处理 / 理赔中 / 已结案</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "待处理";
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
 }
@@ -194,7 +181,6 @@ public class PricingRule
 {
     [Key, Column("rule_id")] public int RuleId { get; set; }
     [Required, MaxLength(80), Column("rule_name")] public string RuleName { get; set; } = string.Empty;
-    /// <summary>时段溢价 / 节假日 / 会员日 / 库存紧张</summary>
     [MaxLength(20), Column("rule_type")] public string RuleType { get; set; } = "时段溢价";
     [Column("start_time")] public DateTime? StartTime { get; set; }
     [Column("end_time")] public DateTime? EndTime { get; set; }
@@ -213,7 +199,6 @@ public class GroupVoucher
     [Column("amount", TypeName = "decimal(10,2)")] public decimal Amount { get; set; }
     [Column("valid_from")] public DateTime ValidFrom { get; set; }
     [Column("valid_to")] public DateTime ValidTo { get; set; }
-    /// <summary>未使用 / 已核销 / 已过期</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "未使用";
     [Column("used_order_id")] public int? UsedOrderId { get; set; }
     [Column("used_time")] public DateTime? UsedTime { get; set; }
@@ -239,7 +224,6 @@ public class GpsDevice
     [Column("vehicle_id")] public int VehicleId { get; set; }
     [MaxLength(30), Column("imei")] public string Imei { get; set; } = string.Empty;
     [MaxLength(30), Column("sim_no")] public string? SimNo { get; set; }
-    /// <summary>在线 / 离线 / 停用</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "离线";
     [Column("last_lat", TypeName = "decimal(10,6)")] public decimal? LastLat { get; set; }
     [Column("last_lng", TypeName = "decimal(10,6)")] public decimal? LastLng { get; set; }
@@ -261,7 +245,6 @@ public class CouponCampaign
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
 }
 
-/// <summary>短信/微信通知出站队列：外部通道未配置时保留为「待发送」，可在系统配置接通道。</summary>
 [Table("notification_outbox")]
 public class NotificationOutbox
 {
@@ -271,14 +254,12 @@ public class NotificationOutbox
     [Column("receiver_id")] public int ReceiverId { get; set; }
     [MaxLength(30), Column("template")] public string Template { get; set; } = string.Empty;
     [MaxLength(500), Column("content")] public string Content { get; set; } = string.Empty;
-    /// <summary>待发送 / 已发送 / 失败</summary>
     [MaxLength(20), Column("status")] public string Status { get; set; } = "待发送";
     [Column("retry_count")] public int RetryCount { get; set; }
     [Column("create_time")] public DateTime CreateTime { get; set; } = AppClock.Now;
     [Column("send_time")] public DateTime? SendTime { get; set; }
 }
 
-/// <summary>AI 车损评估：当前为可复算的规则引擎结果，后续可替换为视觉模型。</summary>
 [Table("damage_assessment")]
 public class DamageAssessment
 {

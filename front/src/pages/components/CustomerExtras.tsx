@@ -5,7 +5,6 @@ import Icon from '@/components/Icon'
 import { nowDatetimeInput, afterDaysDatetimeInput } from '@/utils/datetime'
 import type { Order, RentableVehicle } from '@/types'
 
-/** 顾客还车预登记：只登记预计到店时间和表显数据，实际结算仍由门店验车。 */
 export function ReturnRequestModal({ order, onClose, onDone }: { order: Order; onClose: () => void; onDone?: () => void }) {
   const { toast } = useUI()
   const [form, setForm] = useState({
@@ -73,7 +72,6 @@ export function ReturnRequestModal({ order, onClose, onDone }: { order: Order; o
   )
 }
 
-/** 订单评价：完结订单可评一次，5 星 + 文字。 */
 export function ReviewModal({ order, onClose, onDone }: { order: Order; onClose: () => void; onDone?: () => void }) {
   const { toast } = useUI()
   const [rating, setRating] = useState(5)
@@ -122,18 +120,16 @@ export function ReviewModal({ order, onClose, onDone }: { order: Order; onClose:
   )
 }
 
-/** 客服工单：顾客提交问题，员工在运营配置的客服页签回复。 */
 export function TicketModal({ order, onClose, onDone }: { order?: Order | null; onClose: () => void; onDone?: () => void }) {
   const { toast } = useUI()
   const [form, setForm] = useState({ category: '租车咨询', content: '' })
   const [saving, setSaving] = useState(false)
-  /** 历史工单（含客服回复）：顾客不必再凭记忆判断“客服到底回没回” */
   const [items, setItems] = useState<any[]>([])
 
   const loadTickets = () => {
     myExtApi.tickets()
       .then((res: any) => setItems(res.data || []))
-      .catch(() => { /* 历史加载失败不影响新建工单 */ })
+      .catch(() => {  })
   }
 
   useEffect(() => { loadTickets() }, [])
@@ -207,7 +203,6 @@ export function TicketModal({ order, onClose, onDone }: { order?: Order | null; 
   )
 }
 
-/** 到店预约：车辆详情页只填时间/电话，车辆和门店由页面带出。 */
 export function AppointmentModal({ vehicle, storeId, onClose, onDone }: {
   vehicle: RentableVehicle
   storeId?: number | null

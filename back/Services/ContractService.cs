@@ -7,10 +7,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-///<summary>
-/// 电子合同：按下单快照生成正文，顾客手写签名后连同 SHA-256 一起留档。
-/// 签名图存 uploads/contract，正文与哈希存库——事后改订单不会改动已签合同。
-///</summary>
 public class ContractService(AppDbContext db, ImageStorage images, IHttpContextAccessor http)
 {
     private const string Version = "v1";
@@ -21,7 +17,6 @@ public class ContractService(AppDbContext db, ImageStorage images, IHttpContextA
     private readonly ImageStorage _images = images;
     private readonly IHttpContextAccessor _http = http;
 
-    ///<summary>取合同：已签署返回留档正文；未签署返回按当前订单生成的预览</summary>
     public async Task<ContractDto> GetAsync(int orderId, int customerId)
     {
         var signed = await _db.Contracts.AsNoTracking().FirstOrDefaultAsync(c => c.OrderId == orderId);
@@ -35,7 +30,6 @@ public class ContractService(AppDbContext db, ImageStorage images, IHttpContextA
         return new ContractDto { OrderId = orderId, Version = Version, Content = content, Status = "未签署" };
     }
 
-    ///<summary>签署：同一订单只能签一次，签名图落盘后写库</summary>
     public async Task<ContractDto> SignAsync(SignContractInput input, int customerId)
     {
         if (await _db.Contracts.AnyAsync(c => c.OrderId == input.OrderId))

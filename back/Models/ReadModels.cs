@@ -2,18 +2,6 @@ using System.ComponentModel.DataAnnotations.Schema;
 
 namespace ERental.Models;
 
-// ============================================================
-// 数据库视图的只读映射。
-// 列表/详情/预警接口直接查询这些类型，联表与派生字段由 MySQL 视图完成：
-//   · 应用层不再 Include 客户/车辆整实体，响应里也不会夹带身份证、手机号、
-//     购入价、车架号等与页面无关的经营数据；
-//   · 视图名只在 AppDbContext 里用 ToView(...) 配置，类上不要再加 [Table("v_...")]：
-//     两者同时存在时 EF 会保留表名映射，EnsureCreated 会按表建出同名空表，
-//     后面安装视图时就会报 “is not VIEW”。
-//   · 0/1 标志位在视图里是整数，C# 侧再转 bool，避免驱动对 TINYINT(1) 的差异。
-// ============================================================
-
-/// <summary>订单总览视图 v_order_overview：订单列表、详情、到期预警共用</summary>
 public class OrderOverviewView
 {
     [Column("order_id")]
@@ -43,7 +31,6 @@ public class OrderOverviewView
     [Column("vehicle_brand")]
     public string? VehicleBrand { get; init; }
 
-    /// <summary>车辆主图：订单卡片把车当主视觉，列表与详情共用这一列</summary>
     [Column("vehicle_image_url")]
     public string? VehicleImageUrl { get; init; }
 
@@ -74,11 +61,9 @@ public class OrderOverviewView
     [Column("rent_discount")]
     public decimal RentDiscount { get; init; }
 
-    ///<summary>下单时的日租金快照（历史订单为 NULL，结算按车辆现价回退）</summary>
     [Column("daily_rent")]
     public decimal? DailyRent { get; init; }
 
-    ///<summary>下单时的动态定价系数快照（历史订单为 NULL）</summary>
     [Column("price_factor")]
     public decimal? PriceFactor { get; init; }
 
@@ -109,12 +94,10 @@ public class OrderOverviewView
     [Column("is_overdue")]
     public int IsOverdue { get; init; }
 
-    /// <summary>按小时向上取整的计费时长（由 fn_billable_hours 计算，结算试算与列表共用同一口径）</summary>
     [Column("billable_hours")]
     public int BillableHours { get; init; }
 }
 
-/// <summary>结算账单视图 v_settlement_bill：前台对账与顾客「我的结算单」共用</summary>
 public class SettlementBillView
 {
     [Column("settle_id")]
@@ -172,7 +155,6 @@ public class SettlementBillView
     public int? SupplementPendingPayId { get; init; }
 }
 
-/// <summary>保养到期视图 v_vehicle_maintenance_due：周期与基准时间都已在库内算好</summary>
 public class VehicleMaintenanceDueView
 {
     [Column("vehicle_id")]

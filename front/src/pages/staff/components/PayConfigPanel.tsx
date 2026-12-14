@@ -3,28 +3,6 @@ import { useUI } from '@/components/UIProvider'
 import { paymentApi } from '@/api'
 import Icon from '@/components/Icon'
 
-/**
- * 管理员端「支付配置」面板。
- *
- * 原为独立页 /pay-config，现并入「系统配置」页作为第二个页签
- * （与结构图「系统管理模块 → 系统配置」中「支付通道参数」一项对齐）。
- * 自身不包 .card 外壳 —— 外层的「系统配置」卡片已提供标题与上下文。
- *
- * 结构（按「先答问题、再填表单」排序）：
- *   ① 顶部模式条       —— 现在走哪一级支付 + 一键连接自检
- *   ② 支付宝卡片        —— 生产参数、沙箱参数、回调地址三者按类分组，收在同一张卡内
- *   ③ 微信 / 银行卡卡片 —— 正式支付通道，配置结构完整
- *
- * 编辑动作收进弹窗：卡片只读浏览，点「修改配置」才进弹窗改参数，
- * 弹窗内可「保存支付凭证」或「退出」。这样平时看到的是一份清爽的现状摘要，
- * 而不是一屏密密麻麻的输入框。
- *
- * 三个通道都是正式支付通道：支付宝已接入（三级降级由后端 PayConfigService
- * 按「凭证齐全度」自动判定）；微信支付与银行卡的配置结构已铺好，
- * 上线后填入真实参数即可生效——当前因未上线，支付走内置模拟收银台，
- * 不会发起真实扣款。
- */
-
 const MODE_META: Record<string, { label: string; tone: string; icon: 'success' | 'warning' | 'info'; hint: string }> = {
   生产: {
     label: '生产支付（真实收款）',
@@ -60,7 +38,6 @@ interface FormState {
   sandboxAlipayPublicKey: string
   sandboxGateway: string
 
-  // 微信支付（APIv3 正式通道）
   wechatEnabled: boolean
   wechatAppId: string
   wechatMchId: string
@@ -68,22 +45,16 @@ interface FormState {
   wechatCertSerial: string
   wechatPrivateKey: string
   wechatNotifyUrl: string
-  /** 微信支付公钥：**只**用于回调验签；不填则回调一律验签失败（能付款、不入账） */
   wechatPlatformKey: string
-  /** 下单方式：h5 = 跳转收银台（企业+备案域名）；native = 页面出二维码让用户扫 */
   wechatPayMode: 'h5' | 'native'
 
-  // 银行卡（通用收银网关正式通道）
   bankEnabled: boolean
   bankMerchantNo: string
   bankGateway: string
   bankSignKey: string
   bankNotifyUrl: string
-  /** 退款地址：非必填，留空时由支付网关推导（/pay → /refund） */
   bankRefundUrl: string
-  /** 查单地址：非必填，留空时由支付网关推导（/pay → /query） */
   bankQueryUrl: string
-  /** 余额查询地址：非必填，留空时由支付网关推导（/pay → /balance） */
   bankBalanceUrl: string
 
   notifyUrl: string
@@ -103,29 +74,19 @@ const EMPTY_FORM: FormState = {
   notifyUrl: '', returnUrl: '',
 }
 
-/** 折叠卡展开状态：三张通道卡一律默认折叠，进页面先看到三条摘要，要用哪条再展开 */
 type SectionKey = 'prod' | 'wechat' | 'bank'
 type OpenMap = Record<SectionKey, boolean>
 const ALL_CLOSED: OpenMap = { prod: false, wechat: false, bank: false }
 
-/** 外部渠道标识（BalanceDto.Channel）→ 本面板的卡片键 */
 const FOCUS_TO_SECTION: Record<string, SectionKey> = { alipay: 'prod', wechat: 'wechat', bank: 'bank' }
 
-/** 只展开指定的一张卡，其余收起：「去绑定」跳进来时指哪打哪，不让无关表单占屏 */
 function onlyOpen(key?: SectionKey): OpenMap {
   if (!key) return ALL_CLOSED
   return { prod: key === 'prod', wechat: key === 'wechat', bank: key === 'bank' }
 }
 
-/** 弹窗类型：null = 未打开；其余对应各通道的配置弹窗 */
 type ConfigModal = 'alipay' | 'wechat' | 'bank' | null
 
-/**
- * 一键复制按钮。
- * 392 字符的应用公钥靠手工选中复制几乎必出错（漏字符 / 带入空格 / 混入换行），
- * 而 isv.invalid-signature 最常见的成因恰恰就是「粘贴的字符不完整」。
- * 所以这里用 navigator.clipboard 优先，失败时回退到 execCommand 兜底。
- */
 function CopyBtn({ text, label = '复制' }: { text: string; label?: string }) {
   const [done, setDone] = useState(false)
   const doCopy = async () => {
@@ -144,10 +105,8 @@ function CopyBtn({ text, label = '复制' }: { text: string; label?: string }) {
       }
       setDone(true)
       setTimeout(() => setDone(false), 2000)
-    } catch { /* 复制失败时保留选中态，用户可手动复制 */ }
+    } catch {  }
   }
-  // 改成密码框/工具栏那种「方形图标按钮」：默认显示复制图标，点完变成功勾，
-  // 不再带「复制应用公钥」长文字——具体动作靠 title/aria-label 提示。
   return (
     <button
       type="button"
@@ -161,13 +120,6 @@ function CopyBtn({ text, label = '复制' }: { text: string; label?: string }) {
   )
 }
 
-/**
- * 密钥输入框：默认圆点遮字。
- *
- * 后端已改为「只回指纹、不回明文」：点「显示」时不再把服务端保存的密钥载入输入框，
- * 而是展示 SHA-256 前 12 位与长度，管理员据此核对「是不是同一把密钥」。
- * 输入框留空 = 保持原值；要换密钥就直接粘贴新值，要删除则点「清空此项」。
- */
 function SecretInput({
   value, onChange, placeholder, isSet, rows = 3, field,
 }: {
@@ -176,7 +128,6 @@ function SecretInput({
   placeholder?: string
   isSet?: boolean
   rows?: number
-  /** 后端白名单字段名：prodPrivateKey / sandboxAlipayPublicKey / wechatPrivateKey ... */
   field?: string
 }) {
   const [show, setShow] = useState(false)
@@ -186,7 +137,6 @@ function SecretInput({
 
   const reveal = async () => {
     if (show) { setShow(false); return }
-    // 只在「输入框为空 + 且确实存过」时查指纹：已经手动输入新值时，点显示只切换遮字。
     if (!value && isSet && field) {
       setLoading(true)
       setHint('')
@@ -221,7 +171,7 @@ function SecretInput({
         placeholder={cleared ? '已标记清空，保存后生效' : placeholder}
       />
       <div className="secret-input-foot">
-        {/* 显示/隐藏：改用密码框那种「小眼睛」图标切换——睁眼=明文、闭眼=遮字 */}
+        {}
         <button
           type="button"
           className="eye-toggle"
@@ -253,11 +203,6 @@ function SecretInput({
   )
 }
 
-/**
- * 通用折叠分区卡。
- * 四个通道头部结构完全一致（图标 + 标题 + 状态标签 + 展开箭头），抽出来才能保证
- * 「卡片间距、对齐方式与层级一致」——否则各写一遍迟早会漂移。
- */
 function PaySection({
   icon, title, note, badge, open, onToggle, action, children,
 }: {
@@ -267,14 +212,13 @@ function PaySection({
   badge?: ReactNode
   open: boolean
   onToggle: () => void
-  /** 卡片头右侧的动作（如「一键自检」）：独立按钮，折叠时也可点，不触发展开/折叠 */
   action?: ReactNode
   children: ReactNode
 }) {
   return (
     <div className={`pay-section${open ? ' is-open' : ''}`}>
       <div className="pay-section-head">
-        {/* 整行可点仍保留：折叠箭头 + 标题 + 说明 + 徽标放进一个占满剩余宽度的按钮里 */}
+        {}
         <button
           type="button"
           className="pay-section-toggle"
@@ -289,7 +233,7 @@ function PaySection({
           {note && <span className="pay-section-note">{note}</span>}
           {badge && <span className="pay-section-badge">{badge}</span>}
         </button>
-        {/* 自检等动作放在头部并独立成按钮：不展开也能操作，且不误触折叠 */}
+        {}
         {action && <div className="pay-section-action">{action}</div>}
       </div>
       {open && <div className="pay-section-body">{children}</div>}
@@ -297,20 +241,12 @@ function PaySection({
   )
 }
 
-/** 自检标题映射（按通道） */
 const CHECK_TITLE: Record<string, string> = {
   alipay: '支付宝接线自检',
   wechat: '微信支付接线自检',
   bank: '银行卡支付接线自检',
 }
 
-/**
- * 接线自检结果弹窗。三个通道共用同一外壳，按 check 的字段差异渲染各自内容：
- *   · 支付宝——额外给出「本地私钥推导出的应用公钥」诊断表与重新上传步骤；
- *   · 微信/银行卡——给出结论说明 + 脱敏后的原始响应。
- * 之所以收进弹窗而非铺在页面上：自检是一次性排查动作，结果信息密度高，
- * 常驻页面会把「现状摘要」挤乱；按需弹出更贴合「先答问题、再填表单」的结构。
- */
 function CheckModal({ channel, check, onClose }: { channel: string; check: any; onClose: () => void }) {
   const accepted = !!check.signatureAccepted
   const isMock = check.mode === '模拟'
@@ -349,7 +285,7 @@ function CheckModal({ channel, check, onClose }: { channel: string; check: any; 
                 )}
               </div>
 
-              {/* 微信/银行卡：签名算法/私钥格式（支付宝走下面的诊断表，不重复） */}
+              {}
               {check.keyFormat && (
                 <div className="check-diag">
                   <div className="check-diag-row">
@@ -359,7 +295,7 @@ function CheckModal({ channel, check, onClose }: { channel: string; check: any; 
                 </div>
               )}
 
-              {/* 支付宝失败时的诊断对比表：把「本地私钥推导出的公钥」摆出来核对 */}
+              {}
               {check.expectedAppPublicKey && !accepted && check.mode !== '模拟' && (
                 <div className="check-diag">
                   <div className="check-diag-row">
@@ -379,7 +315,7 @@ function CheckModal({ channel, check, onClose }: { channel: string; check: any; 
 
               {check.message && <div className="check-msg">{check.message}</div>}
 
-              {/* 应用公钥：无论成败都展示，成功时也可复制留档；这是排查不配对的第一手依据 */}
+              {}
               {check.expectedAppPublicKey && (
                 <div className="check-key-box">
                   <div className="check-key-title">
@@ -432,22 +368,17 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
   const [checking, setChecking] = useState(false)
 
   const [view, setView] = useState<any>(null)
-  /** 三条通道的接线状态总览（/payment/channels），与配置一起刷新 */
   const [channels, setChannels] = useState<any[]>([])
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [check, setCheck] = useState<any>(null)
-  /** 微信 / 银行卡自检结果（各自独立，避免互相覆盖） */
   const [wechatCheck, setWechatCheck] = useState<any>(null)
   const [bankCheck, setBankCheck] = useState<any>(null)
   const [checkingWechat, setCheckingWechat] = useState(false)
   const [checkingBank, setCheckingBank] = useState(false)
-  /** 当前弹出的自检结果属于哪个通道（null = 都没弹） */
   const [checkChannel, setCheckChannel] = useState<'alipay' | 'wechat' | 'bank' | null>(null)
   const [open, setOpen] = useState<OpenMap>(() => onlyOpen(FOCUS_TO_SECTION[focusChannel || '']))
-  /** 当前打开哪个配置弹窗（null = 都关着） */
   const [modal, setModal] = useState<ConfigModal>(null)
 
-  // 从余额卡「去绑定」带 channel 跳进来（或页内改了渠道）时，只展开目标渠道
   useEffect(() => {
     const key = FOCUS_TO_SECTION[focusChannel || '']
     if (key) setOpen(onlyOpen(key))
@@ -483,7 +414,6 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
         wechatCertSerial: '',
         wechatPrivateKey: '',
         wechatNotifyUrl: d.wechatNotifyUrl || '',
-        // 密钥类字段一律回显空串：后端只下发脱敏值，留空表示「保持不变」
         wechatPlatformKey: '',
         wechatPayMode: d.wechatPayMode === 'native' ? 'native' : 'h5',
         bankEnabled: !!d.bankEnabled,
@@ -494,9 +424,6 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
         bankRefundUrl: d.bankRefundUrl || '',
         bankQueryUrl: d.bankQueryUrl || '',
         bankBalanceUrl: d.bankBalanceUrl || '',
-        // 回调地址留空 = 自动跟随当前访问源（推荐）。后端会带 auto 标记：
-        // 库里没显式配置时不能把兜底出来的临时 IP 回填进输入框，否则管理员一点保存
-        // 就把它固化成真实配置，换网络后回跳/通知全指错地方。
         notifyUrl: d.notifyUrlAuto ? '' : (d.notifyUrl || ''),
         returnUrl: d.returnUrlAuto ? '' : (d.returnUrl || ''),
       })
@@ -506,7 +433,6 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
       setLoading(false)
     }
 
-    // 通道状态独立拉取：失败只让总览隐藏，不拖累整页配置的展示
     try {
       const c: any = await paymentApi.channels()
       setChannels(c?.data?.items || [])
@@ -518,9 +444,7 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
   useEffect(() => { load() }, [])
 
   const handleSave = async () => {
-    // 生产开关打开但三件套没齐 → 提前说清会降级，避免管理员以为已经生效
     if (form.prodEnabled) {
-      // 已标记清空（CLEAR）等于没有，不能因为「库里原来有」就当作齐全
       const usable = (raw: string, isSet?: boolean) => {
         const v = raw.trim()
         return v === 'CLEAR' ? false : !!v || !!isSet
@@ -542,7 +466,6 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
 
     setSaving(true)
     try {
-      // 只提交「填了」的密钥字段：留空 = 后端保持原值，不覆盖已保存的私钥
       const payload: Record<string, unknown> = {
         prodEnabled: form.prodEnabled,
         prodAppId: form.prodAppId.trim(),
@@ -567,7 +490,6 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
         notifyUrl: form.notifyUrl.trim(),
         returnUrl: form.returnUrl.trim(),
       }
-      // 密钥项：有值就提交（新内容，或 "CLEAR" 清空指令）；留空 = 后端保持原值
       const secretFields = [
         'prodPrivateKey', 'prodAlipayPublicKey',
         'sandboxPrivateKey', 'sandboxAlipayPublicKey',
@@ -640,7 +562,6 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
     return <div className="loading-line"><Icon name="refresh" size={18} />支付配置加载中…</div>
   }
 
-  /** 只读参数行：卡片里用它展示已配置的明文参数（密钥只看「是否已保存」） */
   const ReadRow = ({ label, value, mono = true }: { label: string; value?: string; mono?: boolean }) => (
     <div className="pay-read-row">
       <span className="pay-read-key">{label}</span>
@@ -648,7 +569,6 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
     </div>
   )
 
-  /** 密钥是否已保存的只读标识，不显示任何密文片段 */
   const SecretRow = ({ label, isSet }: { label: string; isSet?: boolean }) => (
     <div className="pay-read-row">
       <span className="pay-read-key">{label}</span>
@@ -660,9 +580,9 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
 
   return (
     <>
-      {/* ── 三通道接线状态总览：配没配齐、当前走哪一级 ── */}
-      {/* 数据来自 /payment/channels，与下方各卡片头部的徽标同源（都出自后端 ResolveAsync 的判定），
-          所以两边不会出现「总览说生产、卡片说降级」的矛盾。 */}
+      {}
+      {
+}
       {channels.length > 0 && (
         <div className="callout callout-info">
           <Icon name="shield" size={18} chip />
@@ -684,7 +604,7 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
         </div>
       )}
 
-      {/* ── 自检结果（弹窗形式，不常驻页面） ── */}
+      {}
       {checkChannel === 'alipay' && check && (
         <CheckModal channel="alipay" check={check} onClose={() => setCheckChannel(null)} />
       )}
@@ -703,9 +623,9 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
         </span>
       </div>
 
-      {/* ── ② 支付宝（生产 / 沙箱 / 回调 三类参数收在同一张卡） ── */}
-      {/* 状态标签必须与「一键自检」同源（都用后端返回的 mode），
-          否则会出现「卡片按表单开关说生产、自检按实际凭证说降级」的自相矛盾 */}
+      {}
+      {
+}
       <PaySection
         icon="vehicles"
         title="支付宝"
@@ -753,13 +673,13 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
           <span className="pay-sub-title"><Icon name="orders" size={14} />回调地址</span>
         </div>
         <div className="pay-read-grid">
-          {/* 未显式配置时展示后端推算的自动值，并标注来源，避免误以为"已配置" */}
+          {}
           <ReadRow label="异步通知 notify_url" value={form.notifyUrl || (view?.notifyUrlAuto ? `自动 · ${view?.notifyUrl || '跟随当前访问地址'}` : '')} />
           <ReadRow label="同步跳转 return_url" value={form.returnUrl || (view?.returnUrlAuto ? `自动 · ${view?.returnUrl || '跟随当前访问地址'}` : '')} />
         </div>
       </PaySection>
 
-      {/* ── ③ 微信支付（正式通道，上线后填入真实参数即生效） ── */}
+      {}
       <PaySection
         icon="orders"
         title="微信支付"
@@ -792,7 +712,7 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
         </div>
       </PaySection>
 
-      {/* ── ③ 银行卡支付（正式通道，上线后填入真实参数即生效） ── */}
+      {}
       <PaySection
         icon="lock"
         title="银行卡支付"
@@ -824,7 +744,7 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
         </div>
       </PaySection>
 
-      {/* ══ 配置弹窗 ══ */}
+      {}
       {modal === 'alipay' && (
         <div className="modal-overlay" onClick={() => setModal(null)}>
           <div className="modal modal-lg" onClick={e => e.stopPropagation()}>
@@ -833,7 +753,7 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
               <button className="close-btn" onClick={() => setModal(null)}><Icon name="close" size={15} /></button>
             </div>
             <div className="modal-body">
-              {/* 生产参数 */}
+              {}
               <div className="pay-group-title"><Icon name="config" size={14} />生产环境参数</div>
               <div className="pay-switch-row">
                 <label className="switch-line">
@@ -866,7 +786,7 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
                 </div>
               </div>
 
-              {/* 沙箱参数 */}
+              {}
               <div className="pay-group-title"><Icon name="shield" size={14} />沙箱环境参数</div>
               <div className="form-grid">
                 <div className="field">
@@ -893,7 +813,7 @@ export default function PayConfigPanel({ focusChannel }: { focusChannel?: string
                 </div>
               </div>
 
-              {/* 回调地址 */}
+              {}
               <div className="pay-group-title"><Icon name="orders" size={14} />回调地址</div>
               <p className="field-hint" style={{ margin: '0 0 10px' }}>
                 留空即自动跟随用户当前访问的地址（推荐）：从哪个地址打开系统，付完款就回哪个地址，

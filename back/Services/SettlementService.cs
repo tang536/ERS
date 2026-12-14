@@ -1,18 +1,18 @@
-﻿using System.Data;
+using System.Data;
 using ERental.Data;
 using ERental.DTOs;
 using ERental.Models;
 using Microsoft.EntityFrameworkCore;
 
+// 结算域：按实际租金 + 超时费 + 损坏费算退补差额，并维护交接单与照片。
+// 补缴是否收齐由 v_settlement_bill 的 supplement_collected 统一判定。
 namespace ERental.Services;
 
 public class SettlementService(AppDbContext db, PaymentService payment, MessageService messages, SupplementService supplement,
     ImageStorage images, PointService points, LogService logs, ILogger<SettlementService> logger)
 {
-    ///<summary>支付记录的业务类型：补缴</summary>
     private const string BizTypeSupplement = "supplement";
 
-    ///<summary>损坏费自动转维保的阈值配置键（元；0 表示一律不转）</summary>
     private const string KeyDamageMaintThreshold = "damage_maintenance_threshold";
 
     private readonly AppDbContext _db = db;
@@ -24,21 +24,11 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
     private readonly LogService _logs = logs;
     private readonly ILogger<SettlementService> _logger = logger;
 
-    ///<summary>
-    /// 结算记录分页查询（对账用）：联表与补缴聚合由数据库视图 v_settlement_bill 一次算好。
-    ///
-    /// 为什么从「一次全量返回」改成分页：结算单只会越攒越多（门店一天几单，一年就是上千行），
-    /// 全量塞给浏览器再由前端本地筛选，首屏迟早会被这一坨 JSON 拖住；日期区间也该由库来裁。
-    /// 口径不变：仍按结算时间倒序，`from/to` 传空即全部历史。
-    ///</summary>
     public async Task<SettlePageDto> GetPaged(DateTime? from, DateTime? to, int page, int pageSize, string? keyword = null)
     {
         var q = _db.SettlementBills.AsNoTracking();
-        //区间用 [from 当天 00:00, to 次日 00:00)：日期框只给到天，按「含当天」理解才不会漏掉当天最后几单
         if (from is { } f) { var start = f.Date; q = q.Where(b => b.SettleTime >= start); }
         if (to is { } t) { var end = t.Date.AddDays(1); q = q.Where(b => b.SettleTime < end); }
-        //关键词也交给库：订单号 / 车牌 / 客户名，前端只保留输入框，不再拿全量数据在本地筛。
-        //结算单号按「JS000074」展示，搜的时候把前缀剥掉直接比 ID（库里的字符串拼接没法翻译成 SQL）
         if (!string.IsNullOrWhiteSpace(keyword))
         {
             var k = keyword.Trim();
@@ -52,17 +42,14 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
                 (sid != null && b.SettleId == sid));
         }
 
-        var total = await q.CountAsync();
+        var total = await CountSettlementsAsync(from, to, keyword);
         var (pageNo, size, skip, take) = Paging.Normalize(page, pageSize);
-        //取 0 表示「不分页」（Paging.Normalize 的既有约定），对账导出类调用才用得到
         var ordered = q.OrderByDescending(b => b.SettleTime).ThenByDescending(b => b.SettleId);
         var rows = take > 0 ? await ordered.Skip(skip).Take(take).ToListAsync() : await ordered.Take(Paging.MaxUnpagedRows).ToListAsync();
 
         return new SettlePageDto
         {
             Total = total,
-            //回传归一化后的值：pageSize 超 200 时实际只取了 200 条，
-            //仍回原值会让前端按错误页大小算页数、翻页直接跳空。
             Page = pageNo,
             PageSize = size,
             Items = rows.Select(b => new SettleListDto
@@ -91,7 +78,30 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         };
     }
 
-    ///<summary>某订单的交接验车记录（取车 / 还车各最多一条，按登记顺序返回）</summary>
+    // 同上：无关键词时数基表，避免对视图整体求 COUNT。
+    private async Task<int> CountSettlementsAsync(DateTime? from, DateTime? to, string? keyword)
+    {
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            var view = _db.SettlementBills.AsNoTracking();
+            if (from is { } f) view = view.Where(b => b.SettleTime >= f.Date);
+            if (to is { } t) view = view.Where(b => b.SettleTime < t.Date.AddDays(1));
+            var k = keyword.Trim();
+            var raw = k.StartsWith("JS", StringComparison.OrdinalIgnoreCase) ? k[2..] : k;
+            var sid = raw.Length > 0 && raw.All(char.IsDigit) && int.TryParse(raw, out var parsed) ? parsed : (int?)null;
+            return await view.CountAsync(b =>
+                (b.OrderNo != null && b.OrderNo.Contains(k)) ||
+                (b.VehicleNo != null && b.VehicleNo.Contains(k)) ||
+                (b.CustomerName != null && b.CustomerName.Contains(k)) ||
+                (sid != null && b.SettleId == sid));
+        }
+
+        var q = _db.SettleRecords.AsNoTracking();
+        if (from is { } fromDate) q = q.Where(s => s.SettleTime >= fromDate.Date);
+        if (to is { } toDate) q = q.Where(s => s.SettleTime < toDate.Date.AddDays(1));
+        return await q.CountAsync();
+    }
+
     public async Task<List<HandoverDto>> ListHandovers(int orderId)
     {
         var rows = await _db.OrderHandovers.AsNoTracking()
@@ -101,14 +111,8 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         return rows.Select(ToHandoverDto).ToList();
     }
 
-    ///<summary>
-    /// 登记 / 覆盖一条交接快照：同一订单同一阶段只留一条（唯一键 uk_order_phase），
-    /// 照片与备注按「追加」合并——门店往往是先拍两张，再补一张划痕特写。
-    /// </summary>
     public async Task<HandoverDto> SaveHandover(SaveHandoverDto dto, int operatorId)
     {
-        //订单必须先存在，否则就是前端串单了；这里不做状态限制：
-        //取车快照在「已支付」时登记，还车快照在结算瞬间登记，两种状态都要能写。
         if (!await _db.RentalOrders.AnyAsync(o => o.OrderId == dto.OrderId))
             throw new BusinessException("订单不存在，无法登记验车");
 
@@ -121,17 +125,12 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         }
         else
         {
-            /*
-             * 覆盖时留审计：验车快照正是损坏费的唯一依据，
-             * 「谁在什么时候把电量从 35% 改成 90%、把照片从 1 张补到 3 张」必须能查。
-             * 这不是怀疑前台，而是顾客投诉时门店能自证流程没被改过。
-             */
             var before = $"电量 {existing.BatteryLevel?.ToString() ?? "未记"}%、照片 {CountPhotos(existing.PhotoPaths)} 张";
             existing.Overwrite(dto.BatteryLevel, dto.PhotoPaths, dto.ConditionNote, operatorId);
             var after = $"电量 {dto.BatteryLevel?.ToString() ?? "未记"}%、照片 {CountPhotos(dto.PhotoPaths ?? existing.PhotoPaths)} 张";
             if (before != after)
             {
-                await _db.SaveChangesAsync();//先落库再写日志：日志失败不该让覆盖操作回滚
+                await _db.SaveChangesAsync();
                 await _logs.WriteLog(operatorId, $"覆盖订单 {dto.OrderId} 的{dto.Phase}验车：{before} → {after}", "验车审计", "成功");
                 return ToHandoverDto(existing);
             }
@@ -140,11 +139,9 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         return ToHandoverDto(existing);
     }
 
-    ///<summary>照片张数（逗号分隔）</summary>
     private static int CountPhotos(string? paths) =>
         string.IsNullOrWhiteSpace(paths) ? 0 : paths.Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
 
-    ///<summary>验车照片落盘：子目录 handover，文件名带「订单号_阶段」，出事后不用反查数据库</summary>
     public async Task<string> SaveHandoverPhoto(IFormFile? file, int orderId, string? phase) =>
         await _images.SaveAsync(file, "handover", $"Handover_{orderId}_{(string.IsNullOrWhiteSpace(phase) ? "unknown" : phase)}");
 
@@ -162,7 +159,6 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         CreateTime = h.CreateTime,
     };
 
-    ///<summary>顾客侧结算单列表：只返回自己订单的结算结果</summary>
     public async Task<List<MySettleDto>> GetMineAsync(int customerId)
     {
         return await _db.SettlementBills
@@ -191,7 +187,6 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
             .ToListAsync();
     }
 
-    ///<summary>顾客选择在线支付补缴：确保有一张可付的待支付补缴单，再按选定渠道拉起收银台</summary>
     public async Task<CreatePayResultDto> PayOnlineAsync(int settleId, int customerId, string? channelRaw)
     {
         var payId = await _supplement.EnsurePendingSupplementAsync(settleId, customerId);
@@ -211,15 +206,12 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         };
     }
 
-    ///<summary>结算核算结果</summary>
     private sealed record SettleCalc(decimal DailyRent, decimal PriceFactor, decimal HourlyRent, decimal Multiplier, int ActualHours, decimal ActualRent, int OverdueHours, decimal OverdueFee, decimal RentTotal, decimal RentDiff, decimal Refund, decimal Supplement, bool UsedSnapshot);
 
-    ///<summary>结算所需的订单快照：试算从订单实体取，正式结算从锁内实体取，核算逻辑只认这几列</summary>
     private readonly record struct SettleSnapshot(int VehicleId, DateTime LeaseStart, DateTime LeaseEnd,
         decimal TotalRent, decimal Deposit, decimal RentDiscount, decimal AddonFee, decimal DiscountAmount,
         decimal? DailyRent, decimal? PriceFactor);
 
-    ///<summary>损坏理赔工单号：WB+时间戳，撞号重试（与 MaintenanceService 同一套规则，轮换同一个号段）</summary>
     private async Task<string> NextDamageWorkOrderNoAsync()
     {
         for (var i = 0; i < 5; i++)
@@ -231,23 +223,16 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         return "WB" + Guid.NewGuid().ToString("N")[..17];
     }
 
-    ///<summary>损坏费转维保的金额门槛（读系统配置，缺项按 ¥100 兜底）</summary>
     private async Task<decimal> DamageThresholdAsync()
     {
         var cfgs = await _db.SystemConfigs.Where(c => c.ConfigKey == KeyDamageMaintThreshold).ToListAsync();
         return ConfigValue.Decimal(cfgs, KeyDamageMaintThreshold, 100m);
     }
 
-    ///<summary>统一结算核算：正常租金只算到约定还车时间，超出部分按超时倍数计为逾期费</summary>
     private async Task<SettleCalc> CalculateAsync(SettleSnapshot order, decimal damageFee)
     {
         var now = AppClock.Now;
 
-        /*
-         * 计价口径：优先用订单下单时固化的「日租金 + 动态系数」。
-         * 早期订单没有快照列，才回退车辆当前价（系数按 1.00）——这是兼容分支，
-         * 不能因为运营调价就把历史订单的账单一起改掉。
-         */
         decimal dailyRent, priceFactor;
         var usedSnapshot = order.DailyRent.HasValue;
         if (usedSnapshot)
@@ -262,40 +247,28 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
             priceFactor = 1m;
         }
 
-        //计费粒度与下单一致：按小时（向上取整，最少 1 小时）；系数与下单时同一乘数顺序
         var hourlyRent = PricingResolver.HourlyRent(dailyRent) * priceFactor;
 
-        //正常租金只算到约定还车时间（leaseEnd）为止
         var normalEnd = order.LeaseEnd < now ? order.LeaseEnd : now;
         var actualHours = PricingResolver.CalcHours(order.LeaseStart, normalEnd);
-        //按订单固化的会员折扣率计费：顾客之后升降级不改写已成立订单的单价
         var grossRent = Math.Round(actualHours * hourlyRent * order.RentDiscount, 2);
 
-        /*
-         * 券/积分必须按原租金占比分摊到实际租金：
-         * 提前还车时租金变少，优惠也同步缩减，否则会出现「租金 ¥30 却抵了 ¥20 券」的负租金。
-         * 增值服务已实际提供，按全额计入实际消费，不参与优惠分摊。
-         */
         var originalRent = Math.Round(order.TotalRent - order.AddonFee, 2);
         var discountRatio = originalRent > 0 ? Math.Min(1m, order.DiscountAmount / originalRent) : 0m;
         var actualDiscount = Math.Round(grossRent * discountRatio, 2);
         var actualRent = Math.Round(grossRent - actualDiscount + order.AddonFee, 2);
 
-        //未逾期时这里就是 0：「不收」也必须有金额，不能只靠一句规则说明带过
         var overdueHours = order.LeaseEnd < now ? PricingResolver.CalcHours(order.LeaseEnd, now) : 0;
         var multiplierCfgs = await _db.SystemConfigs.Where(c => c.ConfigKey == "overdue_multiplier").ToListAsync();
         var multiplier = ConfigValue.Decimal(multiplierCfgs, "overdue_multiplier", 1.5m);
         var overdueFee = Math.Round(overdueHours * hourlyRent * multiplier, 2);
 
-        //预付租金取下单时的「总额 - 优惠」，与实际消费（含增值服务）同口径比较
         var prepaidRent = Math.Round(order.TotalRent - order.DiscountAmount, 2);
-        //落库仍拆成 actual_rent/overdue_fee 两列，是为了保留可审计的构成
         var (rentTotal, rentDiff, refund, supplementFee) = SettlementMath.Settle(prepaidRent, order.Deposit, damageFee, actualRent, overdueFee);
 
         return new SettleCalc(dailyRent, priceFactor, hourlyRent, multiplier, actualHours, actualRent, overdueHours, overdueFee, rentTotal, rentDiff, refund, supplementFee, usedSnapshot);
     }
 
-    ///<summary>结算试算：只读订单与客户/车辆名，不加载整实体</summary>
     public async Task<SettlePreviewDto> Preview(int orderId)
     {
         var order = await _db.RentalOrders.AsNoTracking()
@@ -353,10 +326,8 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         };
     }
 
-    ///<summary>结算结果：单据摘要+给前台的提示（尤其是退款是否真的原路退回）</summary>
     public sealed record SettleResult(SettleResultDto Record, string Message);
 
-    ///<summary>结算实体 → 响应投影：只回传前端弹窗与提示需要的金额构成</summary>
     private static SettleResultDto ToResultDto(SettleRecord s) => new()
     {
         SettleId = s.SettleId,
@@ -371,7 +342,6 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
 
     public async Task<SettleResult> Settle(SettleOrderDto dto, int operatorId)
     {
-        //结算会碰三样「不能重复发生」的东西：结算单、押金退款、车辆释放
         return await DbConcurrency.RunAsync(() => SettleOnce(dto, operatorId), _logger, "订单结算", reset: () => _db.ChangeTracker.Clear());
     }
 
@@ -379,14 +349,11 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
     {
         if (dto.DamageFee < 0) throw new BusinessException("损坏费不能为负数");
 
-        //READ COMMITTED：结算事务里只锁「自己读到的那一行」
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         try
         {
-            //等锁上限压到 5 秒（MySQL 默认 50 秒会让请求线程与连接池一起被拖住）
             await DbRowLock.PrepareAsync(_db);
 
-            //锁内重读：这一句之后的 order 才是「当前真实状态」，事务外读到的都可能已过期
             var order = await DbRowLock.LockOrderAsync(_db, dto.OrderId) ?? throw new BusinessException("订单不存在");
             if (order.OrderStatus is not ("已支付" or "租赁中")) throw new BusinessException($"订单当前状态为「{order.OrderStatus}」，不可结算" +
                                                                                "（可能已被其他同事结算或取消，请刷新后查看）");
@@ -396,14 +363,11 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
                     order.RentDiscount, order.AddonFee, order.DiscountAmount, order.DailyRent, order.PriceFactor),
                 dto.DamageFee);
 
-            //应退金额必须先由前台确认去向：模拟支付与现金支付没有真实资金流，
-            //系统无法自动退款，不能只推一条「线下划款」通知就当作已退。
             if (c.Refund > 0 && !dto.RefundConfirmed)
                 throw new BusinessException($"本单应退 ¥{c.Refund:0.00}，请先确认退款去向（原路退回 / 当面现金退还）后再结算");
 
             var now = AppClock.Now;
 
-            //本单成功支付的那条记录
             var paid = await _db.PaymentRecords.Where(p => p.OrderId == order.OrderId && (p.PayStatus == "已支付" || p.PayStatus == "部分退款")).OrderByDescending(p => p.PayId).FirstOrDefaultAsync();
 
             var settle = SettleRecord.Create(
@@ -413,25 +377,14 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
                 now);
             _db.SettleRecords.Add(settle);
 
-            //结算记录落库、订单置「已完结」、车辆释放必须同进同退
             order.MarkReturned(now);
 
-            //归还结算本身就是「还车」的最终落点：顾客提交过的还车申请必须在这里一并结清
             if (order.EarlyReturnStatus == "待审核") order.ClearEarlyReturnFlag();
 
             await _db.SaveChangesAsync();
 
-            //车辆释放走统一闸门
             await VehicleLeaseGuard.TryReleaseAsync(_db, order.VehicleId, order.OrderId);
 
-            /*
-             * 损坏费 > 0 就要留下「这车得修」的证据链。
-             * 门店最常见的漏损是：赔偿收了、车带伤继续出租，下一位顾客再赔一次，
-             * 同一处划痕收三遍钱，最后账上有收入、车却一直没修。
-             * 所以工单一定建（可追溯、维修费能与赔偿对账）；
-             * 只有金额达到阈值（默认 ¥100，系统配置 damage_maintenance_threshold）才把车锁进「维保中」——
-             * 小额划痕门店通常根本不修，不该因为一笔赔偿就让车下线。
-             */
             if (dto.DamageFee > 0)
             {
                 var damageOrder = MaintenanceOrder.Report(
@@ -449,16 +402,13 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
                 if (threshold > 0 && dto.DamageFee >= threshold
                     && !await VehicleStateGuard.TryEnterMaintenanceAsync(_db, order.VehicleId))
                 {
-                    //车已经被别的在途工单锁着、或刚被租走：工单照留，不抢状态
                     _logger.LogWarning("损坏费转维保：车辆 {VehicleId} 未能进入「维保中」（已有在途工单或状态已变更）", order.VehicleId);
                 }
             }
 
-            //退款必须和结算同进同退：· 支付宝真实通道 → 在这里调网关原路退回
             string note;
             if (c.Supplement > 0)
             {
-                //SupplementPayMethod 已由前端收敛为「现金/支付宝/微信/银行卡/待顾客选择」之一
                 var channel = string.IsNullOrWhiteSpace(dto.SupplementPayMethod) ? SupplementPayMethods.Cash : dto.SupplementPayMethod;
                 note = channel switch
                 {
@@ -474,22 +424,16 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
 
             await tx.CommitAsync();
 
-            //结算之后的旁路动作（审计 + 通知）不能让已提交的结算变成失败，
-            //所以单独 try：写不进去只记 warning，账已经落了。
             try
             {
-                //结算审计：改的是哪笔钱、由谁定的、构成如何——财务对账/顾客投诉都要能追到人
                 await _logs.WriteLog(operatorId,
                     $"结算 JS{settle.SettleId:D6} · 订单 {order.OrderNo}：实际租金 ¥{c.ActualRent:0.00}（{c.ActualHours} 小时）、"
                     + $"逾期费 ¥{c.OverdueFee:0.00}（{c.OverdueHours} 小时×{c.Multiplier}）、损坏费 ¥{dto.DamageFee:0.00}、"
                     + $"退款 ¥{c.Refund:0.00}、补缴 ¥{c.Supplement:0.00}",
                     "结算审计", "成功");
 
-                //结算奖励积分：实付租金 1 元得 1 分，并按累计完成单数尝试自动升级会员
                 await _points.AwardAsync(order.CustomerId, c.RentTotal, order.OrderId);
 
-                //赔付/逾期明细主动告知顾客：钱被扣了却没人解释，是差评的最大来源。
-                //消息里点明「可调取验车照片核对」，把争执从柜台拉到证据上。
                 if (dto.DamageFee > 0 || c.OverdueFee > 0)
                 {
                     var parts = new List<string>();
@@ -514,7 +458,6 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         }
         catch (DbUpdateException ex) when (DbConcurrency.IsDuplicateKey(ex))
         {
-            //唯一索引 uk_settle_order 被触发：这张单已经有结算记录了
             await tx.RollbackAsync();
             _logger.LogWarning(ex, "订单 {OrderId} 重复结算被唯一索引拦截", dto.OrderId);
             throw new BusinessException("该订单已完成结算，请勿重复提交（如确需调整请走财务冲正流程）");
@@ -526,16 +469,8 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         }
     }
 
-    ///<summary>生成结算提示文案，并把退款真正执行掉</summary>
     private async Task<string> SettleNoteAsync(RentalOrder order, SettleCalc c, PaymentRecord? paid)
     {
-        /*
-         * 前台看到的是一句人话，不是对账单：
-         *   结算完成 · 已退 ¥985.40 至原支付渠道（支付宝）
-         * 通道名、请求号、累计退款额属于财务对账信息，留在结算记录/小票里，
-         * 不再往 toast 里塞（原来一句能拖成两行，前台根本没空读）。
-         * 但「钱到底动没动」这一条必须保留——真退和账面登记不能糊成同一句话。
-         */
         if (c.Refund <= 0) return c.Supplement > 0 ? $"结算完成 · 顾客需补缴 ¥{c.Supplement:0.00}，请选择收款方式（现金 / 支付宝 / 微信 / 银行卡）" : "结算完成 · 无需退款或补缴";
 
         if (paid == null)
@@ -549,9 +484,6 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
 
         var r = await _payment.Refund(paid.PayId, c.Refund, $"订单 {order.OrderNo} 归还结算");
 
-        //向顾客说明退款去向：真实通道=原路退回；模拟收银台=直接登记为线下现金退还。
-        //模拟支付从未发生真实划款，退款也就不需要前台再「确认是否退回」——登记即生效，
-        //前台只需按登记金额把现金交给顾客，不必回系统做二次确认。
         var dest = r.RealMoney ? $"将按原支付渠道（{paid.PayType}）原路退回，预计到账 1-3 个工作日，请注意查收。" : $"前台已确认由门店当面退还 ¥{c.Refund:0.00}（模拟收银台未发生真实划款），请凭本单到店领取。";
         await _messages.SendAsync(
             ("customer", order.CustomerId),
@@ -561,29 +493,19 @@ public class SettlementService(AppDbContext db, PaymentService payment, MessageS
         return r.RealMoney ? $"结算完成 · 已退 ¥{c.Refund:0.00} 至原支付渠道（{paid.PayType}）" : $"结算完成 · 前台已确认当面退还 ¥{c.Refund:0.00}";
     }
 
-    ///<summary>
-    /// 财务对账：按日期范围核对「应收（订单租金+押金）」与「实收（支付记录）」，
-    /// 并给出分渠道「系统收款 vs 渠道流水」对照与逐笔异常（口径见 <see cref="ReconcileBuilder"/>）。
-    ///</summary>
     public async Task<ReconcileDto> Reconcile(DateTime startDate, DateTime endDate)
     {
         if (endDate < startDate) throw new BusinessException("结束日期不能早于开始日期");
-        var end = endDate.Date.AddDays(1).AddSeconds(-1);//包含结束日全天
+        var end = endDate.Date.AddDays(1).AddSeconds(-1);
 
-        //该时间段内创建的订单（应收口径）
         var orders = await _db.RentalOrders.Where(o => o.CreateTime >= startDate.Date && o.CreateTime <= end && o.OrderStatus != "已取消").ToListAsync();
 
-        //实收口径必须与应收口径对齐到「同一批订单」
         var payments = await _db.PaymentRecords.Where(p => p.BizType == "order" && PayStatuses.MoneyArrived.Contains(p.PayStatus) && _db.RentalOrders.Any(o => o.OrderId == p.OrderId && o.CreateTime >= startDate.Date && o.CreateTime <= end && o.OrderStatus != "已取消")).ToListAsync();
 
-        //补缴口径：只计已到账的补缴支付
         var paidSupplement = await _db.PaymentRecords.Where(p => p.BizType == BizTypeSupplement && p.PayStatus == "已支付" && _db.RentalOrders.Any(o => o.OrderId == p.OrderId && o.CreateTime >= startDate.Date && o.CreateTime <= end && o.OrderStatus != "已取消")).SumAsync(p => p.PayAmount);
 
-        //该时间段内的结算记录
         var settles = await _db.SettleRecords.Where(s => s.SettleTime >= startDate.Date && s.SettleTime <= end).ToListAsync();
 
-        //异常口径：已取消订单仍存在的到账记录。上面的应收口径刻意排除已取消单，
-        //但「取消后钱还挂着」正是对账最该抓到的情况，单独捞一批用于差异明细。
         var cancelledPaid = await _db.PaymentRecords
             .Where(p => PayStatuses.MoneyArrived.Contains(p.PayStatus)
                 && p.PayTime.HasValue && p.PayTime >= startDate.Date && p.PayTime <= end

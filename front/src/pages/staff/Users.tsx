@@ -12,8 +12,6 @@ import Avatar from '@/components/Avatar'
 
 const EMPTY = { loginAccount: '', password: '', userName: '', roleType: 'reception' }
 
-/** 复制文本：优先 Clipboard API，非安全上下文（如用 IP 访问时）退回 execCommand */
-
 export default function Users() {
   const { toast, confirm, prompt } = useUI()
   const { user } = useAuth()
@@ -49,10 +47,6 @@ export default function Users() {
     return okKw && okRole
   })
 
-  /**
-   * 敏感账号操作统一入口：每次都要求输入「当前登录管理员」的密码。
-   * 返回 null 表示用户取消；密码同时提交给后端做二次校验，前端弹窗不是唯一防线。
-   */
   const askAdminPassword = async (action: string): Promise<string | null> => {
     const pwd = await prompt({
       title: '管理员身份验证',
@@ -72,7 +66,6 @@ export default function Users() {
       else if (!/^[A-Za-z0-9_]{3,20}$/.test(form.loginAccount.trim())) e.loginAccount = '账号为 3-20 位字母、数字或下划线'
     }
     if (!form.userName.trim()) e.userName = '请输入姓名'
-    // 密码只在新增时设置初始值；编辑资料不再直接改密码，必须走行内「重置密码」
     if (!editId && !form.password) e.password = '请输入初始密码'
     else if (!editId && (form.password.length < 8 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password)))
       e.password = '初始密码至少 8 位，且需同时包含字母和数字'
@@ -112,7 +105,6 @@ export default function Users() {
     const pwd = await askAdminPassword(action)
     if (!pwd) return
     try {
-      // 停用走专用端点（后端顺手吊销在线会话）；启用复用编辑端点，只改状态位
       if (u.userStatus === 1) await userApi.disable(u.userId, pwd)
       else await userApi.update(u.userId, { userStatus: 1 }, pwd)
       toast(`账号 ${u.loginAccount} 已${u.userStatus === 1 ? '禁用' : '启用'}`, 'success')
@@ -120,7 +112,6 @@ export default function Users() {
     } catch (e: any) { toast(e?.message || '操作失败', 'error') }
   }
 
-  /** 打开编辑弹窗（列表行按钮与「去重置密码」共用） */
   const openEditor = (u: StaffUser) => {
     setEditId(u.userId)
     setForm({ loginAccount: u.loginAccount, password: '', userName: u.userName, roleType: u.roleName === '前台' ? 'reception' : 'finance' })
@@ -128,8 +119,6 @@ export default function Users() {
     setShowModal(true)
   }
 
-
-  /** 生成一次性临时密码：明文由管理员当面/安全渠道转交，系统不留明文 */
   const handleResetPassword = async (u: StaffUser) => {
     const ok = await confirm({
       title: '重置密码',
@@ -171,11 +160,6 @@ export default function Users() {
     } catch (e: any) { toast(e?.message || '删除失败', 'error') }
   }
 
-  /**
-   * 管理员注销自己的账号（需求：注销功能仅对「顾客」与「管理员」开放，
-   * 管理员的入口只在账号管理页出现，顾客的入口只在个人中心出现）。
-   * 后端会拦截「系统中最后一名管理员」，密码错误也会直接拒绝。
-   */
   const handleSelfDeactivate = async () => {
     const ok = await confirm({
       title: '注销管理员账号',
@@ -199,7 +183,6 @@ export default function Users() {
     try {
       await authApi.deactivate(pwd.trim())
       toast('账号已注销，正在退出…', 'success')
-      // 注销后后端已强制清会话，本地登出同样走统一入口
       window.setTimeout(() => { logoutEverywhere(); navigate('/login', { replace: true }) }, 700)
     } catch (e: any) {
       toast(e?.message || '注销失败', 'error')
@@ -280,7 +263,7 @@ export default function Users() {
         <div className="empty"><Icon name="empty" size={40} chip /><div>{list.length === 0 ? '暂无账号' : '没有符合条件的账号'}</div></div>
       )}
 
-      {/* 管理员自助注销：注销入口按角色收敛，管理员的只出现在本页 */}
+      {}
       {user?.roleName === '管理员' && (
         <div className="danger-zone">
           <div className="danger-zone-text">

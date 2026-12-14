@@ -5,11 +5,6 @@ import {
 import Icon, { type IconName } from './Icon'
 import { useGlobalEscClose } from '@/hooks/useGlobalEsc'
 
-/**
- * 全局交互反馈体系（Vue / Element Plus 风格的「消息提示 + 确认框 + 输入框」）
- * 保持 React 实现：Context + Hooks，无额外依赖。
- */
-
 export type ToastType = 'success' | 'error' | 'warning' | 'info'
 
 interface ToastItem {
@@ -22,11 +17,9 @@ interface ToastItem {
 export interface ConfirmConfig {
   title?: string
   message: string
-  /** 语义类型，决定图标与配色 */
   type?: 'warning' | 'success' | 'error' | 'info' | 'question'
   confirmText?: string
   cancelText?: string
-  /** 危险操作（删除 / 报废 / 取消订单）使用红色主按钮 */
   danger?: boolean
 }
 
@@ -36,9 +29,7 @@ export interface PromptConfig {
   placeholder?: string
   defaultValue?: string
   confirmText?: string
-  /** password 用于「注销账号」等需要二次校验密码的场景 */
   inputType?: 'text' | 'number' | 'password'
-  /** 输入校验，返回错误文案则表示不通过 */
   validate?: (value: string) => string | null
 }
 
@@ -62,7 +53,6 @@ export const useUI = () => {
 
 let seq = 0
 
-/** 相同文案的 Toast 在此时间窗内只提示一次（毫秒），用于消掉重复触发 */
 const TOAST_DEDUP_MS = 1500
 
 const TOAST_ICON: Record<ToastType, IconName> = {
@@ -90,13 +80,10 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const [promptValue, setPromptValue] = useState('')
   const [promptError, setPromptError] = useState('')
   const timers = useRef<Record<number, number>>({})
-  /** 最近一次提示的时间戳，键为 `类型::文案`，用于 Toast 去重 */
   const recentToasts = useRef<Record<string, number>>({})
 
-  /** 输入框（Prompt）聚焦用 ref：用 preventScroll 聚焦，避免 fixed 遮罩内自动聚焦把长页面滚到顶 */
   const promptInputRef = useRef<HTMLInputElement>(null)
 
-  /** 全站弹窗统一支持 Esc 关闭（点遮罩语义），见 hooks/useGlobalEsc */
   useGlobalEscClose()
 
   const closeToast = useCallback((id: number) => {
@@ -108,17 +95,11 @@ export function UIProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const toast = useCallback((message: string, type: ToastType = 'info', duration = 3000) => {
-    // 同一条消息在极短时间内被重复触发时只提示一次。
-    // 触发来源很常见：React 18 StrictMode 在开发模式下会把 useEffect 跑两遍，
-    // 页面加载/切页时的请求因此发两次，后端不可用时就变成「点一下弹两个相同报错」；
-    // 多个并发请求同时失败同理。这里按「类型 + 文案」做窗口去重，
-    // 且不清除已在屏的那条，用户依然能看到完整提示。
     const key = `${type}::${message}`
     const now = Date.now()
     const last = recentToasts.current[key]
     if (last && now - last < TOAST_DEDUP_MS) return
     recentToasts.current[key] = now
-    // 顺手清掉过期键，避免长期运行后这个表无限增长
     for (const k of Object.keys(recentToasts.current)) {
       if (now - recentToasts.current[k] >= TOAST_DEDUP_MS) delete recentToasts.current[k]
     }
@@ -126,7 +107,6 @@ export function UIProvider({ children }: { children: ReactNode }) {
     const id = ++seq
     setToasts(prev => {
       const next = [...prev, { id, type, message, duration }]
-      // 最多同时保留 5 条，避免堆叠遮挡
       return next.length > 5 ? next.slice(next.length - 5) : next
     })
     timers.current[id] = window.setTimeout(() => closeToast(id), duration)
@@ -170,8 +150,6 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const cfg = confirmState?.config
   const pcfg = promptState?.config
 
-  // 输入框（Prompt）打开时聚焦：用 preventScroll 防止浏览器为"揭示"焦点元素而把长页面滚到顶。
-  // 直接写 autoFocus 在 fixed 遮罩里会触发该滚动——这正是「点击退款后页面跳回顶端」的根因之一。
   useEffect(() => {
     if (pcfg && promptInputRef.current) {
       promptInputRef.current.focus({ preventScroll: true })
@@ -182,7 +160,7 @@ export function UIProvider({ children }: { children: ReactNode }) {
     <UIContext.Provider value={{ toast, success, error, warning, info, confirm, prompt }}>
       {children}
 
-      {/* ===== 消息提示（Toast）===== */}
+      {}
       <div className="toast-container">
         {toasts.map(t => (
           <div key={t.id} className={`toast toast-${t.type}`} role="alert" onClick={() => closeToast(t.id)}>
@@ -202,7 +180,7 @@ export function UIProvider({ children }: { children: ReactNode }) {
         ))}
       </div>
 
-      {/* ===== 二次确认框 ===== */}
+      {}
       {cfg && (
         <div className="modal-overlay" onClick={() => closeConfirm(false)}>
           <div className="modal confirm-modal" onClick={e => e.stopPropagation()}>
@@ -228,7 +206,7 @@ export function UIProvider({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {/* ===== 输入框（Prompt）===== */}
+      {}
       {pcfg && (
         <div className="modal-overlay" onClick={() => closePrompt(false)}>
           <div className="modal prompt-modal" onClick={e => e.stopPropagation()}>

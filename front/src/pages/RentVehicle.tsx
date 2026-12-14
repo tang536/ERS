@@ -11,15 +11,6 @@ import type { RentableVehicle, RentEstimate, MyCoupon, AddonItem, PointSummary }
 import { AppointmentModal } from './components/CustomerExtras'
 import { money } from '@/utils/money'
 
-/**
- * 车辆详情与下单页（/rent/:vehicleId）。
- *
- * 与列表页的分工：列表只负责「有哪些车」，价格、租期、优惠与最终应付都在这里算。
- * 顾客在详情页选好起止时间后，服务端按该车实际定价与本人会员折扣试算，
- * 页面只做券/积分/增值服务的叠加预览，下单时后端再按同口径复核。
- */
-
-/** 快捷租期：把「我要租多久」变成一次点击，而不是让顾客自己去拨两个时间控件 */
 const QUICK_RANGES = [
   { label: '4 小时', hours: 4 },
   { label: '12 小时', hours: 12 },
@@ -30,7 +21,6 @@ const QUICK_RANGES = [
 
 const EMPTY_LEASE = () => ({ leaseStart: nowDatetimeInput(), leaseEnd: afterDaysDatetimeInput(1) })
 
-/** datetime-local 值加小时，输出同格式的本地时间字符串（不能走 UTC，否则整体差 8 小时） */
 const addHours = (value: string, hours: number) => {
   const d = new Date(value || nowDatetimeInput())
   d.setMinutes(d.getMinutes() + hours * 60)
@@ -51,7 +41,6 @@ export default function RentVehicle() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const { toast, confirm } = useUI()
-  /** 同一笔提交复用同一个幂等键：网络重试/双击不会重复开单；改租期、券或加装项时重置换新键 */
   const requestIdRef = useRef(newRequestId())
 
   const [profile, setProfile] = useState<any>(null)
@@ -88,7 +77,6 @@ export default function RentVehicle() {
 
   useEffect(() => { if (user?.userId) load() }, [load, user?.userId])
 
-  // 权益数据：只有实名通过后才需要（未认证本来也下不了单）
   useEffect(() => {
     if (!verified) return
     let alive = true
@@ -98,7 +86,6 @@ export default function RentVehicle() {
     return () => { alive = false }
   }, [verified])
 
-  // 试算：按车辆实际定价与本人会员折扣，服务端算；换车/改时间都会重算
   useEffect(() => {
     if (!vehicle) { setEstimate(null); return }
     if (!form.leaseStart || !form.leaseEnd) { setEstimate(null); return }
@@ -123,7 +110,6 @@ export default function RentVehicle() {
     if (value !== raw) toast('起租时间不能早于当前时间，已自动调整为当前时间', 'warning')
   }
 
-  /** 券、积分只抵租金；增值服务按天/一次性计费后并入应付 */
   const usableCoupons = useMemo(
     () => coupons.filter(c => c.status === '未使用' && new Date(c.expireTime).getTime() > Date.now()),
     [coupons]
@@ -138,7 +124,6 @@ export default function RentVehicle() {
   const effectivePoints = usePoints ? maxPoints : 0
   const pointsAmount = effectivePoints / 100
 
-  // 订单要素一变化就换新幂等键；否则后端会把「同车同租期但换了券」的第二次提交当成重复单。
   useEffect(() => {
     requestIdRef.current = newRequestId()
   }, [vehicleId, form.leaseStart, form.leaseEnd, couponId, usePoints, addonIds])
@@ -188,7 +173,6 @@ export default function RentVehicle() {
         requestId: requestIdRef.current,
       })
       const order = res.data
-      //下一单必须换新键，否则后端会把这次的新订单当成上一单的重复提交
       requestIdRef.current = newRequestId()
       navigate(`/pay/${encodeURIComponent(order.orderNo)}`)
     } catch (e2: any) {
@@ -227,7 +211,7 @@ export default function RentVehicle() {
         </button>
       </div>
 
-      {/* ===== 车辆主信息 ===== */}
+      {}
       <div className="vehicle-hero">
         <div className="vehicle-hero-photo">
           {vehicle.imageUrl
@@ -260,7 +244,7 @@ export default function RentVehicle() {
         </div>
       )}
 
-      {/* ===== 租期 ===== */}
+      {}
       <div className="card">
         <div className="card-title"><Icon name="clock" size={18} chip />选择租期</div>
 
@@ -325,7 +309,7 @@ export default function RentVehicle() {
         ) : null}
       </div>
 
-      {/* ===== 优惠与增值服务 ===== */}
+      {}
       {estimate && (
         <div className="card">
           <div className="card-title"><Icon name="coupon" size={18} chip />优惠与增值服务</div>
@@ -348,7 +332,7 @@ export default function RentVehicle() {
             )}
           </div>
 
-          {/* 积分：改成「开关」，顾客自己决定用不用，不再填一个容易填错的数字 */}
+          {}
           <div className="form-group">
             <label><Icon name="points" size={14} chip />积分抵扣</label>
             <label className={`points-toggle ${maxPoints <= 0 ? 'disabled' : ''}`}>

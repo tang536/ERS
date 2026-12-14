@@ -18,19 +18,15 @@ interface Option {
   canBuy: boolean
 }
 
-/** 10 折等价于无折扣，不再显示成「10.0 折」与「无折扣」两行 */
 function discountText(discount: number) {
   return discount >= 1 ? '无折扣' : `${(discount * 10).toFixed(1)} 折`
 }
 
-/** 权益说明与折扣重复时不再二次展示（例如折扣 7.5 折、权益说明 75折） */
 function displayRightsDesc(desc: string | null | undefined, discount: number) {
   const text = (desc || '').trim()
   if (!text) return ''
   const normalized = text.replace(/[。.\s]/g, '')
-  // 「无折扣 / 不打折 / 10 折」本来就是当前折扣列的另一种说法，不再重复一行
   if (discount >= 1 && /^(无折扣|不打折|10折|100折)$/.test(normalized)) return ''
-  // 7.5 折 / 75 折 / 5 折 / 50 折都是同一折扣的不同写法，按数值而不是字符串比较
   const numeric = normalized.match(/^(\d+)折$/)
   if (numeric && discount < 1) {
     const n = Number(numeric[1])
@@ -39,45 +35,23 @@ function displayRightsDesc(desc: string | null | undefined, discount: number) {
   return text
 }
 
-/**
- * 支付渠道展示信息 —— 直接复用 utils/payChannels.ts 的全站唯一一份。
- * 这里原本另写了第三份 PAY_CHANNEL_META，导致会员页的说明文案和租车支付页对不上
- * （一边写「课设内置模拟收银台」，一边写「真实对接」）。渠道名单只有一个来源。
- */
 const CHANNELS = PAY_CHANNELS
 
-/** 轮询间隔与上限：40 次 × 3s ≈ 2 分钟，超时提示手动刷新 */
 const POLL_INTERVAL = 3000
 const POLL_MAX = 40
 
-/**
- * 已发起、尚未确认结果的会员购买交易号（HY 开头）。
- *
- * 支付宝真实收银台是 window.location.href 整页跳转，本页 state 全部丢失。
- * 顾客付款后若用浏览器「后退」回到会员页（而不是走支付宝的同步回跳 /pay-result），
- * 页面就完全不知道自己刚才在买什么——只能靠这个会话级标记把交易号捡回来。
- * 同标签页同源，跳转与后退都保留。
- */
 const PENDING_KEY = 'memberpay_pending'
 
-/**
- * 会员中心（仅顾客）：自助购买会员，走与租车订单一致的支付链路
- * （支付宝/微信/银行卡 → 收银台 → 回调/查单入账 → 升级生效）。
- * 价格由服务端从会员权益表读出，前端不写死任何价目。
- */
 export default function Membership() {
   const { toast } = useUI()
   const [data, setData] = useState<{ memberLevel: string; memberDiscount: number; options: Option[]; history: any[] } | null>(null)
   const [loading, setLoading] = useState(true)
   const [buying, setBuying] = useState<string | null>(null)
-  // 待选支付方式的会员等级：点「购买」后先弹渠道选择，确认后再发起支付
   const [buyTarget, setBuyTarget] = useState<Option | null>(null)
   const [channel, setChannel] = useState('支付宝')
   const [channelStatus, setChannelStatus] = useState<Record<string, PublicPayChannel>>({})
-  // 已发起支付的 HY 交易号：模拟收银台在新窗口付款，当前页轮询感知结果
   const [payingTradeNo, setPayingTradeNo] = useState<string | null>(null)
   const [points, setPoints] = useState<PointSummary | null>(null)
-  /** 升级会员 / 购买记录 / 积分流水：都从主页面右上角按钮进入弹窗，主页面只留当前状态 */
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [pointsOpen, setPointsOpen] = useState(false)
@@ -88,7 +62,6 @@ export default function Membership() {
     try {
       const res: any = await memberApi.center()
       setData(res.data)
-      // 会员升级后同步全局登录态里的等级：顶栏、个人中心等所有读 user.memberLevel 的地方立刻刷新
       const raw = localStorage.getItem('user')
       if (raw && res.data?.memberLevel) {
         const u = JSON.parse(raw)
@@ -114,13 +87,6 @@ export default function Membership() {
 
   const pendingCheckedRef = useRef(false)
 
-  /**
-   * 有未确认的会员购买交易时主动查一次。
-   *
-   * 覆盖两条不带参数的返回路径：支付宝付完款用浏览器「后退」回到本页、
-   * 或切到别的标签页付完再切回来。查到已付就顺手刷新等级；
-   * 查到过期（HY 交易号有效期已过）就清掉标记，避免每次进页都白查一次。
-   */
   const checkPendingPurchase = useCallback(async () => {
     let tradeNo = ''
     try { tradeNo = sessionStorage.getItem(PENDING_KEY) || '' } catch { return }
@@ -129,24 +95,22 @@ export default function Membership() {
       const res: any = await paymentApi.status(tradeNo)
       const d = res.data || {}
       if (d.paid) {
-        try { sessionStorage.removeItem(PENDING_KEY) } catch { /* 存储不可用则忽略 */ }
+        try { sessionStorage.removeItem(PENDING_KEY) } catch {  }
         toast('支付成功，会员已升级生效', 'success')
         load()
       } else if (d.orderStatus === '已过期') {
-        try { sessionStorage.removeItem(PENDING_KEY) } catch { /* 存储不可用则忽略 */ }
+        try { sessionStorage.removeItem(PENDING_KEY) } catch {  }
         toast('购买已超时未支付，请重新发起', 'warning')
       }
-    } catch { /* 单次查询失败不打断页面 */ }
+    } catch {  }
   }, [toast, load])
 
-  // 进页查一次（ref 挡住重复执行：load/toast 变化会让回调重建，但没必要重复查）
   useEffect(() => {
     if (pendingCheckedRef.current) return
     pendingCheckedRef.current = true
     checkPendingPurchase()
   }, [checkPendingPurchase])
 
-  /** 页面重新可见（切标签页 / 浏览器后退 / 窗口聚焦）时再确认一次 */
   useEffect(() => {
     const probe = () => {
       if (document.visibilityState !== 'visible') return
@@ -162,7 +126,6 @@ export default function Membership() {
     }
   }, [checkPendingPurchase])
 
-  /** 轮询会员购买交易状态：真实回调或模拟通知入账后 paid=true，立即刷新等级 */
   const startPolling = useCallback((tradeNo: string) => {
     window.clearInterval(timerRef.current)
     let count = 0
@@ -185,17 +148,15 @@ export default function Membership() {
           setPayingTradeNo(null)
           toast('暂未确认到支付结果，若已付款请稍后刷新本页', 'warning')
         }
-      } catch { /* 单次查询失败不打断轮询 */ }
+      } catch {  }
     }, POLL_INTERVAL)
   }, [toast, load])
 
-  /** 点「立即购买」：先弹出支付方式选择，与租车下单后再选渠道的流程一致 */
   const openBuy = (o: Option) => {
     setChannel('支付宝')
     setBuyTarget(o)
   }
 
-  /** 渠道选择弹窗里确认支付：发起会员购买交易 */
   const confirmBuy = async () => {
     const o = buyTarget
     if (!o) return
@@ -206,14 +167,10 @@ export default function Membership() {
       const { orderNo, payUrl, realPay } = res.data
 
       if (realPay) {
-        // 真实支付宝收银台：当前页跳转，付款后回跳 /pay-result 确认结果。
-        // 先落一个会话级标记，覆盖「顾客用浏览器后退回来」这条不带参数的回退路径。
-        try { sessionStorage.setItem(PENDING_KEY, orderNo) } catch { /* 隐私模式禁用存储则忽略 */ }
+        try { sessionStorage.setItem(PENDING_KEY, orderNo) } catch {  }
         window.location.href = payUrl
         return
       }
-      // 内置模拟收银台：新窗口打开，当前页轮询 HY 交易号状态。
-      // 缺 payUrl 时明确报错，不把「没配支付」变成「不用付」。
       if (!payUrl) {
         toast('未获取到收银台地址，请稍后重试；若持续失败请联系管理员检查支付配置', 'error')
         return
@@ -392,7 +349,7 @@ export default function Membership() {
         </div>
       )}
 
-      {/* 点「立即购买」后弹出的支付方式选择：与租车下单后再选渠道同构 */}
+      {}
       {buyTarget && (
         <div className="modal-overlay" onClick={() => setBuyTarget(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>

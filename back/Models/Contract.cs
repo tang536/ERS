@@ -3,10 +3,6 @@ using System.ComponentModel.DataAnnotations.Schema;
 
 namespace ERental.Models;
 
-///<summary>
-/// 电子合同：订单确认后生成一份带内容哈希的合同，顾客手写签名后留档。
-/// 哈希用于证明「这份合同从签署后没有被改过」，签名图存 uploads/contract。
-///</summary>
 [Table("contract")]
 public class Contract
 {
@@ -33,16 +29,13 @@ public class Contract
     [Column("version")]
     public string Version { get; private set; } = "v1";
 
-    ///<summary>合同正文的 SHA-256（十六进制），用于校验留档后未被篡改</summary>
     [MaxLength(64)]
     [Column("content_hash")]
     public string ContentHash { get; private set; } = string.Empty;
 
-    ///<summary>签署时的合同正文快照：之后订单变更也不影响已签合同</summary>
     [Column("content", TypeName = "text")]
     public string Content { get; private set; } = string.Empty;
 
-    ///<summary>手写签名图相对路径</summary>
     [MaxLength(255)]
     [Column("signature_url")]
     public string? SignatureUrl { get; private set; }
@@ -58,7 +51,6 @@ public class Contract
     [Column("status")]
     public string Status { get; private set; } = StatusSigned;
 
-    ///<summary>签署：签名图与时间落库，状态固定为「已签署」</summary>
     public static Contract Sign(string contractNo, int orderId, int customerId, string version,
         string content, string contentHash, string signatureUrl, string? signIp, DateTime signTime) => new()
         {

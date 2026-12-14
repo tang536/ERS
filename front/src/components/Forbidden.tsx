@@ -3,10 +3,6 @@ import { useAuth, homePathOf } from '../hooks/useAuth'
 import { logoutEverywhere } from '../utils/session'
 import Icon from './Icon'
 
-/**
- * 兜底页：页面不存在，或角色配置异常时的安全出口。
- * 正常情况下越权访问不会走到这里——路由守卫会直接把用户送回自己角色的工作台。
- */
 export default function Forbidden() {
   const { user } = useAuth()
   const navigate = useNavigate()

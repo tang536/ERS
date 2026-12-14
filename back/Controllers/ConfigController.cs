@@ -10,7 +10,6 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace ERental.Controllers;
 
-///<summary>系统配置+数据字典管理，均仅管理员可用</summary>
 [ApiController]
 [Route("api/[controller]")]
 [Authorize(Policy = Policies.AdminOnly)]
@@ -35,15 +34,12 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>删除管理员自建的配置项（核心业务参数受保护，只能改值不能删）</summary>
     [HttpDelete("{key}")]
     public async Task<IActionResult> DeleteSystemConfig(string key)
     {
         try { await _svc.Delete(key); return Ok(new ApiResponse<object> { Message = "配置项已删除" }); }
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
-
-    //数据字典
 
     [HttpGet("dict")]
     public async Task<IActionResult> QueryDictItems() => Ok(new ApiResponse<object> { Data = await _svc.GetDict() });
@@ -69,7 +65,6 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>字典自更新：扫描车辆品牌、维保故障类型、会员权益等级，把库中实际值同步进字典</summary>
     [HttpPost("dict/sync")]
     public async Task<IActionResult> SyncDictItems()
     {
@@ -87,9 +82,6 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    //ComfyUI 地址（AI 生图）
-
-    ///<summary>读取 ComfyUI 地址配置：当前生效值+来源（db=页面配的/appsettings=出厂默认）…</summary>
     [HttpGet("comfyui")]
     public async Task<IActionResult> GetComfyConfig(CancellationToken ct)
     {
@@ -101,7 +93,6 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
         });
     }
 
-    ///<summary>保存 ComfyUI 地址：换端口/换机器后在这里更新，保存后即时生效</summary>
     [HttpPut("comfyui")]
     public async Task<IActionResult> SetComfyConfig([FromBody] ComfyUiUrlRequest req, CancellationToken ct)
     {
@@ -116,9 +107,8 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
         }
     }
 
-    ///<summary>测试连接：不保存，直接探测填的地址通不通（给「先测再存」用）</summary>
     [HttpPost("comfyui/test")]
-    [SkipAudit]   //纯连通性探测，不改任何数据，记进操作日志只会淹没真正的配置变更
+    [SkipAudit]
     public async Task<IActionResult> TestComfyConnection([FromBody] ComfyUiUrlRequest req, CancellationToken ct)
     {
         var url = req.Url.Trim();
@@ -126,7 +116,6 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
             return BadRequest(new ApiResponse<object> { Code = 400, Message = "请先填写地址", Success = false });
         try
         {
-            //命名客户端 comfy-probe：绕开系统代理+6 秒超时
             var client = _httpFactory.CreateClient("comfy-probe");
             var resp = await client.GetAsync(url.TrimEnd('/') + "/system_stats", ct);
             var ok = resp.IsSuccessStatusCode;
@@ -138,7 +127,6 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
         }
         catch (Exception ex)
         {
-            //连接失败也走 200+ok=false：这是「测试结果」不是「接口错误」
             return Ok(new ApiResponse<object>
             {
                 Data = new { ok = false },
@@ -147,7 +135,6 @@ public class ConfigController(SystemConfigService svc, ComfyConfigService comfyC
         }
     }
 
-    ///<summary>数据库初始化：清空全部业务运行数据（订单/支付/结算/维保/盘点/报废/续租/日志/客户/车辆）</summary>
     [HttpPost("reset-db")]
     public async Task<IActionResult> ResetDatabase()
     {

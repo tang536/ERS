@@ -10,7 +10,6 @@ namespace ERental.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-//续租属「创建租赁订单」的延伸，由前台发起
 [Authorize(Policy = Policies.AdminOrReception)]
 public class RenewalController(RenewalService svc) : ControllerBase
 {

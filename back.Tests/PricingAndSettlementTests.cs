@@ -2,7 +2,6 @@ using ERental.Services;
 
 namespace ERental.Tests;
 
-/// <summary>计价与结算的纯计算：与 SQL 函数 fn_effective_daily_rent / fn_billable_hours 同口径</summary>
 public class PricingAndSettlementTests
 {
     [Theory]

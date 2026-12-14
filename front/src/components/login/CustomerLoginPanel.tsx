@@ -7,18 +7,6 @@ import Icon from '@/components/Icon'
 import FloatingInput from './FloatingInput'
 import SliderCaptchaModal from './SliderCaptchaModal'
 
-/**
- * 顾客登录面板（首页舞台的卡面之一）。
- *
- * 只负责「顾客登录」这一件事：校验、调接口、提示、跳转。
- * 身份选择由首页的两辆车承担——选中哪辆，对应的卡面就出现在中央光池里，
- * 因此这里不含身份开关，也不含员工表单。
- *
- * @param onSwitchRole 切到工作人员面板（由首页舞台提供，等价于选中另一辆车）
- * @param onGoRegister 推开顾客注册卡面
- * @param initialAccount 进入时预填的用户名（注册成功后回填）
- * @param autoFocus    是否自动聚焦账号框（由舞台在选中后置为 true）
- */
 export default function CustomerLoginPanel({
   onSwitchRole,
   onGoRegister,
@@ -88,10 +76,8 @@ export default function CustomerLoginPanel({
         </div>
       </header>
 
-      {/* 这条引导语放在标题下方、字段区之前：
-          员工登录卡在这个位置是「岗位页签 + 岗位提示」，顾客卡没有，
-          把它提到这里正好补上同一高度，两张登录卡的「用户名 / 登录密码」
-          才能落在同一条基线上（否则顾客卡的密码会浮高 77px）。 */}
+      {
+}
       <p className="lp-note">
         <Icon name="info" size={13} />
         首次使用请先注册；身份证号、手机号在租车下单时补充。

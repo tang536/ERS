@@ -4,11 +4,6 @@ using ERental.Services;
 
 namespace ERental.Tests;
 
-/// <summary>
-/// 订单状态机必须只允许业务正向迁移：
-/// 已支付不能直接跳过租赁中进入已完结（结算走 MarkReturned 专用方法），
-/// 租赁中不能取消（取消只允许待支付/已支付）。
-/// </summary>
 public class OrderStateMachineTests
 {
     private static RentalOrder Order(string status = "待支付") => RentalOrder.Create(
@@ -25,12 +20,11 @@ public class OrderStateMachineTests
         order.ChangeStatus("已支付");
         Assert.Equal("已支付", order.OrderStatus);
 
-        // 结算使用 MarkReturned，普通 ChangeStatus 不允许跳过租赁中。
         Assert.Throws<BusinessException>(() => order.ChangeStatus("已完结"));
 
         order.ChangeStatus("租赁中");
         Assert.Throws<BusinessException>(() => order.ChangeStatus("已取消"));
-        Assert.Throws<BusinessException>(() => order.ChangeStatus("已支付")); // 禁止回退
+        Assert.Throws<BusinessException>(() => order.ChangeStatus("已支付"));
     }
 
     [Fact]

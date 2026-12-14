@@ -7,17 +7,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-/// <summary>
-/// 第二批运营扩展服务：预约、还车预登记、评价、客服、推荐、企业客户、门店、
-/// 电池、保险/事故、车辆成本、备件、动态定价、团购、API Key、GPS、通知出站、
-/// 车损评估、经营预测与员工绩效。所有表都通过 ID 关联，不改核心表结构。
-/// </summary>
 public class OpsExtService(AppDbContext db, MessageService messages)
 {
     private readonly AppDbContext _db = db;
     private readonly MessageService _messages = messages;
-
-    // ── 门店 ──────────────────────────────────────────────
 
     public async Task<List<StoreDto>> ListStoresAsync()
     {
@@ -67,8 +60,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         await _db.SaveChangesAsync();
     }
 
-    // ── 预约 ──────────────────────────────────────────────
-
     public async Task<List<AppointmentDto>> ListAppointmentsAsync(string? status)
     {
         var q = _db.Appointments.AsNoTracking();
@@ -108,7 +99,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
     {
         _ = await _db.Vehicles.FindAsync(input.VehicleId) ?? throw new BusinessException("车辆不存在");
         if (input.AppointTime < AppClock.Now.AddMinutes(-5)) throw new BusinessException("预约时间不能早于当前时间");
-        // 同一辆车前后 2 小时内只允许一张有效预约，避免到店后无车可交（预约锁车）
         var from = input.AppointTime.AddHours(-2);
         var to = input.AppointTime.AddHours(2);
         var conflict = await _db.Appointments.AnyAsync(a => a.VehicleId == input.VehicleId
@@ -132,8 +122,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         await _db.SaveChangesAsync();
         return (await ProjectAppointments([entity])).First();
     }
-
-    // ── 还车预登记 ──────────────────────────────────────────
 
     public async Task<List<ReturnRequestDto>> ListReturnRequestsAsync(string? status)
     {
@@ -200,8 +188,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         return (await ProjectReturnRequests([entity])).First();
     }
 
-    // ── 评价 ──────────────────────────────────────────────
-
     public async Task<List<ReviewDto>> ListReviewsAsync(int? vehicleId)
     {
         var q = _db.Reviews.AsNoTracking();
@@ -256,8 +242,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         await _db.SaveChangesAsync();
         return (await ProjectReviews([entity])).First();
     }
-
-    // ── 客服工单 ──────────────────────────────────────────
 
     public async Task<List<SupportTicketDto>> ListTicketsAsync(string? status)
     {
@@ -321,8 +305,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         if (input.Close) entity.CloseTime = AppClock.Now;
         await _db.SaveChangesAsync();
 
-        //客服回复必须推到顾客的消息中心：否则顾客只能回到工单页反复刷新，
-        //在手机上几乎等于「回复了但看不到」。
         var preview = reply.Length > 120 ? reply[..120] + "…" : reply;
         await _messages.SendAsync(
             ("customer", entity.CustomerId),
@@ -333,15 +315,11 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         return (await ProjectTickets([entity])).First();
     }
 
-    // ── 推荐 / 企业与实名 ──────────────────────────────────
-
     public async Task<CustomerCreditDto> GetCreditAsync(int customerId)
     {
         var profile = await _db.CustomerCreditProfiles.FirstOrDefaultAsync(p => p.CustomerId == customerId);
         if (profile is null)
         {
-            // 顾客首次打开个人中心会同时请求 /credit 与 /referral，两路并发都会走到这里；
-            // uk_credit_customer 保证只落一条，输掉竞争的一路改为读取赢家写好的档案。
             var candidate = new CustomerCreditProfile { CustomerId = customerId, ReferralCode = NewReferralCode() };
             _db.CustomerCreditProfiles.Add(candidate);
             try
@@ -401,7 +379,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         };
     }
 
-    /// <summary>注册时按推荐码绑定推荐人；已有账号不重复绑定。</summary>
     public async Task BindReferralAsync(int inviteeId, string? code)
     {
         if (string.IsNullOrWhiteSpace(code)) return;
@@ -419,8 +396,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         _db.Referrals.Add(new Referral { ReferrerId = referrer.CustomerId, InviteeId = inviteeId });
         await _db.SaveChangesAsync();
     }
-
-    // ── 电池 / 保险 / 事故 / 成本 / 备件 / GPS ──────────────
 
     public async Task<List<BatteryDto>> ListBatteriesAsync()
     {
@@ -629,7 +604,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         return (await ListGpsAsync()).First(g => g.DeviceId == entity.DeviceId);
     }
 
-    /// <summary>设备上报：按 IMEI 反查车辆，更新最后位置；未登记设备直接拒绝。</summary>
     public async Task<GpsDeviceDto> ReportGpsAsync(GpsReportInput input)
     {
         var entity = await _db.GpsDevices.FirstOrDefaultAsync(g => g.Imei == input.Imei)
@@ -641,8 +615,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         await _db.SaveChangesAsync();
         return (await ListGpsAsync()).First(g => g.DeviceId == entity.DeviceId);
     }
-
-    // ── 动态定价 / 券活动 / 团购 ────────────────────────────
 
     public async Task<List<PricingRuleDto>> ListPricingRulesAsync()
     {
@@ -685,7 +657,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         await _db.SaveChangesAsync();
     }
 
-    /// <summary>当前生效的最高系数：下单页可用于显示“当前溢价”。</summary>
     public async Task<decimal> CurrentPriceFactorAsync()
     {
         var now = AppClock.Now;
@@ -695,7 +666,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         return factors.Count == 0 ? 1.00m : factors.Max();
     }
 
-    /// <summary>免押额度：实名客户在额度内可免交押金；未建档返回 0。</summary>
     public async Task<decimal> DepositWaiverAsync(int customerId)
     {
         var profile = await _db.CustomerCreditProfiles.AsNoTracking()
@@ -782,8 +752,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         return (await ListGroupVouchersAsync()).First(v => v.VoucherId == entity.VoucherId);
     }
 
-    // ── API Key / 通知出站 / 车损 / 预测 / 绩效 ──────────────
-
     public async Task<List<ApiKeyDto>> ListApiKeysAsync()
         => (await _db.ApiKeys.AsNoTracking().OrderByDescending(k => k.KeyId).ToListAsync()).Select(k => new ApiKeyDto
         {
@@ -840,7 +808,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         }).ToList();
     }
 
-    /// <summary>业务事件写通知出站队列；外部通道未配置时保持「待发送」。</summary>
     public async Task EnqueueNotificationAsync(string channel, string receiverType, int receiverId, string template, string content)
     {
         _db.NotificationOutbox.Add(new NotificationOutbox
@@ -878,7 +845,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
         }).ToList();
     }
 
-    /// <summary>车损评估：按严重度给出可复算估价；后续接视觉模型时只替换这一处。</summary>
     public async Task<DamageAssessmentDto> CreateDamageAssessmentAsync(DamageInput input)
     {
         var order = await _db.RentalOrders.AsNoTracking().FirstOrDefaultAsync(o => o.OrderId == input.OrderId)
@@ -948,8 +914,6 @@ public class OpsExtService(AppDbContext db, MessageService messages)
             RefundAmount = settles.Where(s => s.OperatorId == u.UserId).Sum(s => s.RefundAmount),
         }).OrderByDescending(p => p.Revenue).ToList();
     }
-
-    // ── 工具 ──────────────────────────────────────────────
 
     private static CustomerCreditDto ToCreditDto(CustomerCreditProfile p) => new()
     {

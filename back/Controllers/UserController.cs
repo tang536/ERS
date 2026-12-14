@@ -14,11 +14,9 @@ public class UserController(UserService svc) : ControllerBase
 {
     private readonly UserService _svc = svc;
 
-    /// <summary>取当前登录管理员 id（JWT 中的 NameIdentifier）</summary>
     private int CurrentAdminId() =>
         int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
 
-    /// <summary>敏感操作统一先校验当前管理员密码；每次操作都要重新确认，不复用上一次的结果</summary>
     private async Task GuardAsync(string? adminPassword) =>
         await _svc.VerifyAdminPassword(CurrentAdminId(), adminPassword);
 
@@ -47,7 +45,6 @@ public class UserController(UserService svc) : ControllerBase
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>管理员生成一次性临时密码；明文只在本次响应返回，前端展示后不再保存</summary>
     [HttpPost("{id:int}/reset-password")]
     public async Task<IActionResult> ResetStaffPassword(
         int id, [FromHeader(Name = "X-Admin-Password")] string? adminPassword)
@@ -56,7 +53,6 @@ public class UserController(UserService svc) : ControllerBase
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>停用员工账号：置为停用并立即吊销该账号全部在线会话，旧令牌随即失效</summary>
     [HttpPut("{id:int}/disable")]
     public async Task<IActionResult> DisableStaffAccount(
         int id, [FromHeader(Name = "X-Admin-Password")] string? adminPassword)

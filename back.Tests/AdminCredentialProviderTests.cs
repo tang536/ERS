@@ -3,10 +3,6 @@ using Microsoft.Extensions.Configuration;
 
 namespace ERental.Tests;
 
-/// <summary>
-/// 管理员初始口令：仓库里的 123456 不能再自动生效。
-/// 配置了强口令就用配置；配置的是弱口令就当作没配，宁可用随机口令并落盘。
-/// </summary>
 public class AdminCredentialProviderTests
 {
     private static IConfiguration Config(params (string Key, string? Value)[] items)

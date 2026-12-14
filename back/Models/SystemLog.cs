@@ -7,7 +7,6 @@ namespace ERental.Models;
 [Table("system_log")]
 public class SystemLog
 {
-    //各列长度上限，与下方[MaxLength] 一致：超长内容截断，其余直接拒绝
     private const int ContentMaxLength = 200;
     private const int ModuleMaxLength = 30;
     private const int ResultMaxLength = 10;
@@ -20,11 +19,9 @@ public class SystemLog
     [Column("user_id")]
     public int? UserId { get; private set; }
 
-    ///<summary>操作人</summary>
     [ForeignKey(nameof(UserId))]
     public SystemUser? Operator { get; init; }
 
-    ///<summary>会员流水的归属顾客（注册、购买会员、等级调整、注销）：顾客不是系统用户，操作人列留空</summary>
     [Column("customer_id")]
     public int? CustomerId { get; private set; }
 
@@ -47,7 +44,6 @@ public class SystemLog
     [Column("ip_address")]
     public string? IpAddress { get; private set; }
 
-    ///<summary>审计日志：两套 ID 空间必须互斥</summary>
     public static SystemLog Create(int? userId, int? customerId, string? content, string? module, string? result, string? ip = null, DateTime? operateTime = null)
     {
         if (userId.HasValue && customerId.HasValue)

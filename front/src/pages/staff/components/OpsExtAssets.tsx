@@ -9,13 +9,11 @@ import type { Store, Battery, Insurance, Accident, VehicleCost, GpsDevice, Coupo
 
 const T = ({ children }: { children: React.ReactNode }) => <div className="ext-panel-title">{children}</div>
 const today = () => new Date().toISOString().slice(0, 10)
-/** 本地 datetime-local 字符串，避免 toISOString 的 UTC 偏移 */
 const dtLocal = (d: Date) => {
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-/** 门店与网点：系统配置里的轻量区块，车辆按门店归集，不新开顶级菜单。 */
 export function StorePanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<Store[]>([])
@@ -88,7 +86,6 @@ export function StorePanel() {
   )
 }
 
-/** 车辆资产档案：电池/保险/GPS/事故/成本，落在维保页签内，切子页不新增页面。 */
 export function VehicleAssetPanel() {
   const { toast } = useUI()
   const [vehicles, setVehicles] = useState<any[]>([])
@@ -214,7 +211,6 @@ export function VehicleAssetPanel() {
   )
 }
 
-/** 券活动：优惠券页签内的自动投放计划，不另开活动中心。 */
 export function CouponCampaignPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<CouponCampaign[]>([])
@@ -275,7 +271,6 @@ export function CouponCampaignPanel() {
   )
 }
 
-/** 团购券：优惠券页签内，线下核销码入账，不再分散到另一个系统。 */
 export function GroupVoucherPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<GroupVoucher[]>([])
@@ -340,7 +335,6 @@ export function GroupVoucherPanel() {
   )
 }
 
-/** 站内信/外部通道出站队列：系统配置 API 页签内，可人工补发。 */
 export function NotificationOutboxPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<NotificationOutbox[]>([])
@@ -377,7 +371,6 @@ export function NotificationOutboxPanel() {
   )
 }
 
-/** 智能定损：订单详情内，按严重度给出估价并留档；不替代人工复核。 */
 export function DamagePanel({ orderId, onChanged }: { orderId: number; onChanged?: (amount: number) => void }) {
   const { toast } = useUI()
   const [rows, setRows] = useState<DamageAssessment[]>([])
@@ -427,7 +420,6 @@ export function DamagePanel({ orderId, onChanged }: { orderId: number; onChanged
   )
 }
 
-/** 资金风险：押金应退、补缴待收、对账异常三行，放看板次区，不新开财务中心。 */
 export function FinanceWatchCard() {
   const navigate = useNavigate()
   const [rows, setRows] = useState({ refund: 0, refundCount: 0, bills: 0, billAmount: 0, issues: 0 })
@@ -471,7 +463,6 @@ export function FinanceWatchCard() {
   )
 }
 
-/** 企业月结 / 信用免押档案：客户管理里的一个编辑弹窗，不新增顶级页面。 */
 export function CustomerCreditModal({ customerId, customerName, onClose }: { customerId: number; customerName: string; onClose: () => void }) {
   const { toast } = useUI()
   const [loading, setLoading] = useState(true)
@@ -522,7 +513,6 @@ export function CustomerCreditModal({ customerId, customerName, onClose }: { cus
   )
 }
 
-/** 员工绩效：报表页/看板底部，一排紧凑指标，不新开绩效系统。 */
 export function PerformancePanel() {
   const [rows, setRows] = useState<StaffPerformance[]>([])
   useEffect(() => {
@@ -544,7 +534,6 @@ export function PerformancePanel() {
   )
 }
 
-/** 需求预测：看板底部，显示未来 7 天单量趋势，指导调车和排班。 */
 export function ForecastPanel() {
   const [data, setData] = useState<Forecast | null>(null)
   useEffect(() => {

@@ -3,37 +3,20 @@ using ERental.Models;
 
 namespace ERental.Services;
 
-/// <summary>
-/// 财务对账的差异计算：把「订单应收」「支付记录」「已取消订单的到账记录」三组数据
-/// 折算成汇总口径 + 分渠道对照 + 逐笔异常。
-///
-/// 为什么单独抽出来：对账最容易出错的是口径（哪些状态算钱到账、渠道怎么归一），
-/// 而这部分完全是纯运算，不碰数据库就能用固定数据把所有分支跑一遍；
-/// 查询留在 <see cref="SettlementService.Reconcile"/>，本类只负责算账，两边都好维护。
-///
-/// 口径说明：
-///   · 系统收款 = payment_record 中「钱到过账」的状态（已支付 / 部分退款 / 已退款）；
-///   · 渠道流水 = 上述记录里带外部交易号（transaction_no）的部分，代表通道侧确有回执；
-///   · 现金等线下渠道本来就没有外部流水，不进差异口径，只在说明里标注。
-/// </summary>
 internal static class ReconcileBuilder
 {
-    /// <summary>没有记录收款渠道时统一显示的名字</summary>
     private const string ChannelUnknown = "未标注";
 
-    /// <summary>有外部流水可核的线上渠道</summary>
     private static readonly HashSet<string> ElectronicChannels = new(StringComparer.Ordinal)
     {
         "支付宝", "微信", "银行卡"
     };
 
-    /// <summary>渠道归一：空值与下单占位值都归到「未标注」</summary>
     private static string NormalizeChannel(string? payType) =>
         string.IsNullOrWhiteSpace(payType) || payType == PayStatuses.ChannelPlaceholder
             ? ChannelUnknown
             : payType.Trim();
 
-    /// <summary>把已到账的支付记录按渠道聚合成对照行</summary>
     public static List<ReconcileChannelDto> BuildChannels(IEnumerable<PaymentRecord> payments) =>
         payments
             .GroupBy(p => NormalizeChannel(p.PayType), StringComparer.Ordinal)
@@ -67,13 +50,11 @@ internal static class ReconcileBuilder
                     }
                 };
             })
-            //未标注的排最后；线上渠道优先，其余按名称稳定排序
             .OrderBy(c => c.Channel == ChannelUnknown ? 1 : 0)
             .ThenByDescending(c => c.IsElectronic)
             .ThenBy(c => c.Channel, StringComparer.Ordinal)
             .ToList();
 
-    /// <summary>逐笔异常：按「缺凭据 → 退款 → 金额 → 状态 → 取消单」的顺序列出</summary>
     public static List<ReconcileIssueDto> BuildIssues(IEnumerable<RentalOrder> orders, IEnumerable<PaymentRecord> payments, IEnumerable<(PaymentRecord Pay, string OrderNo)> cancelledPaid)
     {
         List<ReconcileIssueDto> issues = [];
@@ -154,7 +135,6 @@ internal static class ReconcileBuilder
             });
         }
 
-        //固定排序：同类型内按订单号，保证同一批数据每次打开顺序一致
         issues.Sort((a, b) =>
         {
             var byKind = string.CompareOrdinal(a.Kind, b.Kind);
@@ -163,7 +143,6 @@ internal static class ReconcileBuilder
         return issues;
     }
 
-    /// <summary>汇总口径：与原有对账返回字段保持一致，额外带上渠道对照与异常明细</summary>
     public static ReconcileDto Build(IReadOnlyCollection<RentalOrder> orders, IReadOnlyCollection<PaymentRecord> orderPayments, decimal totalSupplement, IEnumerable<(PaymentRecord Pay, string OrderNo)> cancelledPaid, int settleCount, DateTime startDate, DateTime endDate)
     {
         var expectedRent = orders.Sum(o => o.TotalRent);
@@ -175,7 +154,6 @@ internal static class ReconcileBuilder
         var netIncome = Math.Round(actualReceived - totalRefund + totalSupplement, 2);
         var difference = Math.Round(expectedTotal - actualReceived, 2);
 
-        //差异文案单独算：三级判断用 switch 表达式，既不嵌套三元（Sonar S3358）
         var remark = difference switch
         {
             _ when Math.Abs(difference) < 0.01m => "账目平衡",

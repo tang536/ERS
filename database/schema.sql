@@ -1,12 +1,7 @@
--- ============================================
--- 途电驿站 数据库建表脚本
--- MySQL 8.0+
--- ============================================
-
+-- 全量建库脚本：最终表结构以此为准，增量升级由 back/Data/DbInitializer.cs 负责。
 CREATE DATABASE IF NOT EXISTS erental DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE erental;
 
--- 1. 角色表
 CREATE TABLE IF NOT EXISTS `role` (
   `role_id` INT NOT NULL AUTO_INCREMENT,
   `role_name` VARCHAR(20) NOT NULL COMMENT '角色名称',
@@ -14,7 +9,6 @@ CREATE TABLE IF NOT EXISTS `role` (
   PRIMARY KEY (`role_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色表';
 
--- 2. 权限表
 CREATE TABLE IF NOT EXISTS `permission` (
   `permission_id` INT NOT NULL AUTO_INCREMENT,
   `permission_name` VARCHAR(50) NOT NULL,
@@ -24,12 +18,6 @@ CREATE TABLE IF NOT EXISTS `permission` (
   PRIMARY KEY (`permission_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限表';
 
--- 注：角色与权限是多对多关系，但**不建连接表**。授予清单在代码里维护
--- （back/Authorization/RolePermissionMap.Grants：管理员 20 项 / 前台 9 项 / 财务 4 项），
--- Role.Permissions 与 Permission.Roles 是不参与映射的导航集合，由 RolePermissionMap.Link 在内存中对接。
--- 权限字典本身仍落 `permission` 表，编码（permission_code）是两边的对接键。
-
--- 3. 系统用户表（含TPH继承discriminator）
 CREATE TABLE IF NOT EXISTS `system_user` (
   `user_id` INT NOT NULL AUTO_INCREMENT,
   `login_account` VARCHAR(20) NOT NULL COMMENT '登录账号',
@@ -47,9 +35,6 @@ CREATE TABLE IF NOT EXISTS `system_user` (
   KEY `idx_role_id` (`role_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户表';
 
--- 4. 客户表
--- 设计说明（最小必要原则）：注册阶段仅采集用户名与密码；
--- 身份证号 / 手机号在「租车下单」环节强制补录，故此处允许为空。
 CREATE TABLE IF NOT EXISTS `customer` (
   `customer_id` INT NOT NULL AUTO_INCREMENT,
   `login_account` VARCHAR(20) DEFAULT NULL COMMENT '注册用户名（顾客登录用）',
@@ -68,7 +53,6 @@ CREATE TABLE IF NOT EXISTS `customer` (
   KEY `idx_customer_level` (`member_level`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='客户表';
 
--- 5. 会员权益表
 CREATE TABLE IF NOT EXISTS `member_rights` (
   `rights_id` INT NOT NULL AUTO_INCREMENT,
   `member_level` VARCHAR(20) NOT NULL,
@@ -80,7 +64,6 @@ CREATE TABLE IF NOT EXISTS `member_rights` (
   UNIQUE KEY `uk_member_level` (`member_level`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会员权益表';
 
--- 6. 车辆表
 CREATE TABLE IF NOT EXISTS `vehicle` (
   `vehicle_id` INT NOT NULL AUTO_INCREMENT,
   `vehicle_no` VARCHAR(20) NOT NULL COMMENT '车牌号',
@@ -98,7 +81,6 @@ CREATE TABLE IF NOT EXISTS `vehicle` (
   CONSTRAINT `ck_vehicle_status` CHECK (`vehicle_status` IN ('空闲','在租','维保','报废')) ENFORCED
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='车辆表';
 
--- 7. 租赁订单表
 CREATE TABLE IF NOT EXISTS `rental_order` (
   `order_id` INT NOT NULL AUTO_INCREMENT,
   `order_no` VARCHAR(30) NOT NULL COMMENT '订单号',
@@ -127,19 +109,14 @@ CREATE TABLE IF NOT EXISTS `rental_order` (
   KEY `idx_lease_end` (`lease_end`),
   KEY `idx_lease_start` (`lease_start`),
   KEY `idx_order_status` (`order_status`),
-  -- 顾客「我的订单」与后台按客户筛选：按客户 + 起租时间倒序
   KEY `idx_customer_lease` (`customer_id`, `lease_start`),
-  -- 复合索引：超时待支付回收按「状态 + 创建时间」取数，单列索引只能命中其中一个条件
   KEY `idx_status_create` (`order_status`, `create_time`),
-  -- 归还 SQL 的「按车 + 按状态」二维过滤：NOT EXISTS 子查询只在索引内判状态，不回表扫历史订单
   KEY `idx_vehicle_status` (`vehicle_id`, `order_status`),
-  -- 数据库层的恒定业务事实：金额不为负、到期必须晚于起租（应用层已校验，这里兜住绕过服务层的写入）
   CONSTRAINT `ck_order_amount` CHECK (`total_rent` >= 0 AND `deposit` >= 0) ENFORCED,
   CONSTRAINT `ck_order_period` CHECK (`lease_end` > `lease_start`) ENFORCED,
   CONSTRAINT `ck_order_status` CHECK (`order_status` IN ('待支付','已支付','租赁中','已完结','已取消','已完成')) ENFORCED
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='租赁订单表';
 
--- 8. 支付记录表
 CREATE TABLE IF NOT EXISTS `payment_record` (
   `pay_id` INT NOT NULL AUTO_INCREMENT,
   `order_id` INT NOT NULL,
@@ -155,17 +132,14 @@ CREATE TABLE IF NOT EXISTS `payment_record` (
   KEY `idx_order_id` (`order_id`),
   KEY `idx_pay_time` (`pay_time`),
   KEY `idx_pay_status` (`pay_status`),
-  -- 支付回调按「订单 + 状态」定位本次支付记录
   KEY `idx_order_status` (`order_id`, `pay_status`),
   KEY `idx_pay_order_biz_status` (`order_id`, `biz_type`, `pay_status`),
   UNIQUE KEY `uk_pay_out_trade_no` (`out_trade_no`),
-  -- 退款不得超过实收：并发退款的最后一道防线（应用层用支付记录行锁先在事务内排队）
   CONSTRAINT `ck_pay_amount` CHECK (`pay_amount` >= 0) ENFORCED,
   CONSTRAINT `ck_pay_refund` CHECK (`refund_amount` >= 0 AND `refund_amount` <= `pay_amount`) ENFORCED,
   CONSTRAINT `ck_pay_status` CHECK (`pay_status` IN ('待支付','已支付','部分退款','已退款','已取消')) ENFORCED
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='支付记录表';
 
--- 9. 结算记录表
 CREATE TABLE IF NOT EXISTS `settle_record` (
   `settle_id` INT NOT NULL AUTO_INCREMENT,
   `order_id` INT NOT NULL,
@@ -179,15 +153,12 @@ CREATE TABLE IF NOT EXISTS `settle_record` (
   `remark` VARCHAR(200) DEFAULT NULL COMMENT '备注',
   PRIMARY KEY (`settle_id`),
   KEY `idx_order_id` (`order_id`),
-  -- 结算记录按结算时间倒序分页
   KEY `idx_settle_time` (`settle_time`),
-  -- 一张订单只能有一条结算记录：并发点「结算」时，重复的那次会被数据库直接拒绝
   UNIQUE KEY `uk_settle_order` (`order_id`),
   CONSTRAINT `ck_settle_amount` CHECK (`actual_rent` >= 0 AND `overdue_fee` >= 0
     AND `damage_fee` >= 0 AND `refund_amount` >= 0 AND `supplement_amount` >= 0) ENFORCED
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='结算记录表';
 
--- 10. 维保工单表
 CREATE TABLE IF NOT EXISTS `maintenance_order` (
   `work_order_id` INT NOT NULL AUTO_INCREMENT,
   `work_order_no` VARCHAR(30) NOT NULL COMMENT '工单号',
@@ -205,14 +176,11 @@ CREATE TABLE IF NOT EXISTS `maintenance_order` (
   KEY `idx_vehicle_id` (`vehicle_id`),
   KEY `idx_status` (`status`),
   KEY `idx_create_time` (`create_time`),
-  -- 维保完工放行：按车 + 按工单状态判定「还有没有其它未完成工单」
   KEY `idx_vehicle_status` (`vehicle_id`, `status`),
-  -- 保养到期视图：按车取最近一次完工时间
   KEY `idx_maint_vehicle_finish` (`vehicle_id`, `finish_time`),
   CONSTRAINT `ck_maint_status` CHECK (`status` IN ('待处理','处理中','已完成','已撤回')) ENFORCED
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='维保工单表';
 
--- 11. 报废记录表
 CREATE TABLE IF NOT EXISTS `scrap_record` (
   `scrap_id` INT NOT NULL AUTO_INCREMENT,
   `vehicle_id` INT NOT NULL,
@@ -223,7 +191,6 @@ CREATE TABLE IF NOT EXISTS `scrap_record` (
   KEY `idx_vehicle_id` (`vehicle_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='报废记录表';
 
--- 12. 系统配置表
 CREATE TABLE IF NOT EXISTS `system_config` (
   `config_id` INT NOT NULL AUTO_INCREMENT,
   `config_key` VARCHAR(50) NOT NULL,
@@ -234,7 +201,6 @@ CREATE TABLE IF NOT EXISTS `system_config` (
   UNIQUE KEY `uk_config_key` (`config_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统配置表';
 
--- 12.1 登录会话状态表（从 system_config 独立出来，避免会话与业务配置共用一张表）
 CREATE TABLE IF NOT EXISTS `session_state` (
   `session_id` INT NOT NULL AUTO_INCREMENT,
   `session_key` VARCHAR(64) NOT NULL COMMENT '账号键：staff.{id} / customer.{id}',
@@ -247,7 +213,6 @@ CREATE TABLE IF NOT EXISTS `session_state` (
   KEY `idx_session_update` (`update_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='登录会话状态表';
 
--- 13. 系统日志表
 CREATE TABLE IF NOT EXISTS `system_log` (
   `log_id` INT NOT NULL AUTO_INCREMENT,
   `user_id` INT DEFAULT NULL,
@@ -263,7 +228,6 @@ CREATE TABLE IF NOT EXISTS `system_log` (
   KEY `idx_log_customer` (`customer_id`, `operate_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统日志表';
 
--- 14. 续租记录表（对应《唐荣强.docx》图4-14）
 CREATE TABLE IF NOT EXISTS `renewal_record` (
   `renewal_id` INT NOT NULL AUTO_INCREMENT,
   `order_id` INT NOT NULL COMMENT '原订单ID',
@@ -277,7 +241,6 @@ CREATE TABLE IF NOT EXISTS `renewal_record` (
   KEY `idx_order_id` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='续租记录表';
 
--- 15. 车辆盘点单表（对应图4-15）
 CREATE TABLE IF NOT EXISTS `car_check_list` (
   `check_id` INT NOT NULL AUTO_INCREMENT,
   `check_no` VARCHAR(30) NOT NULL COMMENT '盘点单号',
@@ -296,7 +259,6 @@ CREATE TABLE IF NOT EXISTS `car_check_list` (
   KEY `idx_report_id` (`report_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='车辆盘点单表';
 
--- 16. 盘点报表表（对应图4-16）
 CREATE TABLE IF NOT EXISTS `check_report` (
   `report_id` INT NOT NULL AUTO_INCREMENT,
   `report_no` VARCHAR(30) NOT NULL COMMENT '报表编号',
@@ -311,14 +273,6 @@ CREATE TABLE IF NOT EXISTS `check_report` (
   UNIQUE KEY `uk_report_no` (`report_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='盘点报表表';
 
--- 17. 通用消息表（统一通知中心）
--- 顾客事件通知与工作人员预警消息都在此落库，并按
--- (receiver_type, receiver_id, ref_type, ref_id) 幂等（同一条业务通知对每个接收人仅一行）。
---   · receiver_type='customer' 时 receiver_id=customer.customer_id（退款去向/线上补缴单/补缴成功回执）；
---   · receiver_type='staff'    时 receiver_id=system_user.user_id（逾期/到期/待支付/维保/资料/保养预警）。
--- 已读状态直接落在消息行（is_read/read_at），不再有独立的已读表。
--- dismissed_at 为软删标记：员工删除预警只是「不再显示」，预警解除后由后端随行清理；
--- 若不软删而硬删，实时预警会在下一次拉取时被幂等重建，删除就失了效。
 CREATE TABLE IF NOT EXISTS `message` (
   `message_id` INT NOT NULL AUTO_INCREMENT,
   `receiver_type` VARCHAR(10) NOT NULL COMMENT '接收人类型（customer=顾客 / staff=工作人员）',
@@ -339,123 +293,6 @@ CREATE TABLE IF NOT EXISTS `message` (
   KEY `idx_msg_inbox` (`receiver_type`, `receiver_id`, `dismissed_at`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='通用消息表（统一通知中心）';
 
--- ============================================
--- 升级脚本（已有数据库执行；后端启动时也会自动幂等执行同样的升级）
--- 目的：支持「顾客仅用用户名+密码注册」，身份证号/手机号改为租车环节采集
--- ============================================
--- ALTER TABLE `customer` ADD COLUMN `login_account` VARCHAR(20) NULL COMMENT '注册用户名' AFTER `customer_id`;
--- ALTER TABLE `customer` ADD UNIQUE KEY `uk_login_account` (`login_account`);
--- ALTER TABLE `customer` MODIFY COLUMN `id_card` VARCHAR(18) NULL COMMENT '身份证号（租车环节采集）';
--- -- 历史数据回填：老客户用身份证号作为登录名，密码统一重置为 123456（BCrypt）
--- UPDATE `customer` SET `login_account` = `id_card` WHERE `login_account` IS NULL OR `login_account` = '';
--- 顾客自助注销：账号置「已注销」（不物理删除，保留历史订单与日志可追溯）
--- ALTER TABLE `customer` ADD COLUMN `account_status` VARCHAR(10) NOT NULL DEFAULT '正常' COMMENT '账号状态（正常/已注销）';
---
--- 续租 / 车辆盘点相关三张表（renewal_record、car_check_list、check_report）
--- 在老版本数据库里缺失，建表语句见上方 14~16，后端启动时会自动补建，无需手工执行。
---
--- 「查看原密码」功能已按最小权限原则整体移除：系统不再读写 login_pwd_view，
--- 上方第 3 张表的建表语句也不再包含该列（新建库干净）。
--- 老库中若已存在此列，它是无用的空列、不影响读写，无需清理。
--- 登录校验唯一依据为 login_pwd（BCrypt 单向哈希），任何可逆保管副本均不再使用。
---
--- 顾客表乐观并发版本号（图4-3 第 10 列）：前台的客户档案编辑与顾客自助操作可能并发，
--- 靠 version 防止后提交覆盖先提交。后端启动时会自动补列，无需手工执行。
--- ALTER TABLE `customer` ADD COLUMN `version` INT NOT NULL DEFAULT 1 COMMENT '乐观并发版本号';
--- 会员自助购买价（图4-12 第 5 列）：顾客在会员中心购买某等级时的价格。
--- 后端启动时会自动补列，无需手工执行。
--- ALTER TABLE `member_rights` ADD COLUMN `purchase_price` DECIMAL(10,2) NULL COMMENT '该等级的自助购买价';
---
--- 保养提醒的周期参数（需求 4.2.6）。后端启动时若检测到缺失会自动补种，无需手工执行。
--- INSERT INTO `system_config` (`config_key`, `config_value`, `config_desc`)
---   VALUES ('maintain_cycle_days', '90', '保养周期（天，0 表示关闭保养提醒）');
---
--- 数据字典预置项（需求 4.2.1）。同样是启动时自动补种，完整清单见 database/seed.sql。
--- 不单独建表：为与《唐荣强.docx》图4-1~图4-17 保持一致，字典复用 system_config，
--- 键统一加前缀 `dict.`；「系统配置」接口会自动过滤掉带该前缀的键。
---
--- 维保现场照片（需求 4.2.6 维保管理新增）：上报故障时可拍照，用于锁定维保位置与故障现场。
--- 后端启动时会自动补列，无需手工执行。
--- ALTER TABLE `maintenance_order` ADD COLUMN `fault_image` VARCHAR(500) NULL
---   COMMENT '故障现场照片路径（多张逗号分隔，锁定维保位置）' AFTER `fault_description`;
---
--- 通用消息表（统一通知中心）：建表语句见上方第 17–18 张表，老库由后端启动时自动补建，无需手工执行。
---
--- 消息软删（图4-17 第 13 列）：员工删除工作人员预警只是「不再显示」。
--- 实时预警每次拉取都会按 (receiver_type, receiver_id, ref_type, ref_id) 幂等重建，
--- 硬删会被下一次拉取复活，删除就失了效——因此删除语义为软删：置 dismissed_at，查询时过滤。
--- 后端启动时会自动补列，无需手工执行。
--- ALTER TABLE `message` ADD COLUMN `dismissed_at` DATETIME NULL
---   COMMENT '软删时间（员工删除通知即置值，不为空即隐藏；预警解除后随行清理）' AFTER `read_at`;
---
--- 车辆独立计价：每辆车有自己的日租金与押金（不同车型定价本就不同），
--- 留 NULL 表示该车未单独定价，下单/试算/结算/续租统一回退 system_config 的
--- daily_rent / deposit —— 历史车辆无需补录即可继续出租。
--- 后端启动时会自动补列，无需手工执行。
--- ALTER TABLE `vehicle` ADD COLUMN `daily_rent` DECIMAL(10,2) NULL COMMENT '该车日租金（元/天），NULL 表示回退系统配置';
--- ALTER TABLE `vehicle` ADD COLUMN `deposit` DECIMAL(10,2) NULL COMMENT '该车押金（元），NULL 表示回退系统配置';
---
--- 提前还车申请（顾客自助申请 + 前台审核）：状态记在订单上，不新建表，
--- 保持与图4-1~图4-17 的 17 张业务表一一对应。
--- 后端启动时会自动补列，无需手工执行。
--- ALTER TABLE `rental_order` ADD COLUMN `early_return_status` VARCHAR(20) NULL
---   COMMENT '提前还车申请状态（NULL=未申请，待审核=顾客已申请等前台处理）' AFTER `cancel_reason`;
---
--- 车辆图片：车辆可有一张展示图，用于线上租车页的车辆卡片与热销推荐。
--- 图片落盘在 wwwroot/uploads/vehicle/，库中只存相对路径，不建图片表。
--- 后端启动时会自动补列，无需手工执行。
--- ALTER TABLE `vehicle` ADD COLUMN `image_url` VARCHAR(255) NULL
---   COMMENT '车辆图片相对路径，如 /uploads/vehicle/xxx.jpg' AFTER `deposit`;
-
--- ============================================
--- 高并发控制升级（已有数据库执行；后端启动时也会自动幂等执行同样的升级）
--- ============================================
--- 目标：把「先查状态、再写状态」的竞态收口到数据库层。应用层用行级悲观锁
--- （SELECT ... FOR UPDATE，见 back/Services/DbRowLock.cs）让并发请求排队，
--- 数据库层再用唯一索引与 CHECK 约束兜住「绕过服务层 / 多实例错峰」的极端情况。
---
--- 说明：下列 DDL 若因存量脏数据失败（例如历史上有重复结算单、退款额大于实收），
--- 后端会捕获并在启动日志打印「[并发约束] 跳过…」「[并发约束] …失败」，
--- 不会阻断启动；请按日志人工清理数据后重启，约束会自动补上。
---
--- ALTER TABLE `settle_record` ADD UNIQUE KEY `uk_settle_order` (`order_id`);
--- ALTER TABLE `payment_record` ADD CONSTRAINT `ck_pay_amount`
---   CHECK (`pay_amount` >= 0) ENFORCED;
--- ALTER TABLE `payment_record` ADD CONSTRAINT `ck_pay_refund`
---   CHECK (`refund_amount` >= 0 AND `refund_amount` <= `pay_amount`) ENFORCED;
--- ALTER TABLE `settle_record` ADD CONSTRAINT `ck_settle_amount`
---   CHECK (`actual_rent` >= 0 AND `overdue_fee` >= 0 AND `damage_fee` >= 0
---          AND `refund_amount` >= 0 AND `supplement_amount` >= 0) ENFORCED;
--- ALTER TABLE `rental_order` ADD CONSTRAINT `ck_order_amount`
---   CHECK (`total_rent` >= 0 AND `deposit` >= 0) ENFORCED;
--- ALTER TABLE `rental_order` ADD CONSTRAINT `ck_order_period`
---   CHECK (`lease_end` > `lease_start`) ENFORCED;
--- CREATE INDEX `idx_status_create` ON `rental_order` (`order_status`, `create_time`);
--- CREATE INDEX `idx_order_status` ON `payment_record` (`order_id`, `pay_status`);
--- CREATE INDEX `idx_vehicle_status` ON `rental_order` (`vehicle_id`, `order_status`);
--- CREATE INDEX `idx_vehicle_status` ON `maintenance_order` (`vehicle_id`, `status`);
---
--- ⚠ 唯一键补建（DbInitializer.EnsureSchemaIndexes 启动时自动执行）
--- 用 EF EnsureCreated 建库时，模型没有配置 HasIndex/IsUnique，只会生成主键与外键索引，
--- 本文件上面声明的 UNIQUE KEY 一条都不会落地。实测本机库 9 类唯一键全部缺失，
--- 导致同一账号/同一车牌/同一订单号可以被写入两次。后端启动时会逐条探测并补建：
--- ALTER TABLE `system_user`       ADD UNIQUE KEY `uk_login_account` (`login_account`);
--- ALTER TABLE `customer`          ADD UNIQUE KEY `uk_id_card` (`id_card`);
--- ALTER TABLE `vehicle`           ADD UNIQUE KEY `uk_vehicle_no` (`vehicle_no`);
--- ALTER TABLE `rental_order`      ADD UNIQUE KEY `uk_order_no` (`order_no`);
--- ALTER TABLE `maintenance_order` ADD UNIQUE KEY `uk_work_order_no` (`work_order_no`);
--- ALTER TABLE `system_config`     ADD UNIQUE KEY `uk_config_key` (`config_key`);
--- ALTER TABLE `car_check_list`    ADD UNIQUE KEY `uk_check_no` (`check_no`);
--- ALTER TABLE `check_report`      ADD UNIQUE KEY `uk_report_no` (`report_no`);
---
--- 会话级等锁上限：业务事务内执行 SET SESSION innodb_lock_wait_timeout = 5，
--- 避免 MySQL 默认的 50 秒把请求线程与连接池一起拖住（见 DbRowLock.PrepareAsync）。
--- 事务隔离级别统一用 READ COMMITTED，只锁命中的行，不额外加间隙锁。
-
-
--- 支付回调去重登记表（pay_notify_log）
--- 支付宝 / 微信 / 银行卡三通道共用：replay_key 唯一键做原子登记，多实例共享同一份判定。
--- 过期记录由 PayNotifyDeduplicator 定期清理；窗口过后同一报文可重新登记，入账幂等由业务状态判断兜底。
 CREATE TABLE IF NOT EXISTS `pay_notify_log` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `replay_key` CHAR(64) NOT NULL COMMENT '报文指纹（通道+关键字段的 SHA-256）',
@@ -467,11 +304,6 @@ CREATE TABLE IF NOT EXISTS `pay_notify_log` (
   UNIQUE KEY `uk_pay_replay` (`replay_key`),
   KEY `idx_pay_expires` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='支付回调去重登记表';
---
--- 支付渠道对账流水（pay_reconcile_log）
--- 每日任务扫描电子渠道的待支付/已到账记录，调用渠道查单补账；
--- 补账结果与「到账但缺交易号」等差异写在这里，供管理员事后核对。
--- 与 pay_notify_log 一样属于运维表，不纳入业务备份清单。
 CREATE TABLE IF NOT EXISTS `pay_reconcile_log` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `channel` VARCHAR(10) NOT NULL COMMENT '渠道：支付宝/微信/银行卡/系统',
@@ -489,11 +321,6 @@ CREATE TABLE IF NOT EXISTS `pay_reconcile_log` (
   KEY `idx_reconcile_order` (`order_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='支付渠道对账流水表';
 
--- ============================================
--- 运营与顾客权益（v1.0.5）
--- ============================================
-
--- 优惠券模板：券只抵扣租金，不抵押金；一单最多用一张
 CREATE TABLE IF NOT EXISTS `coupon` (
   `coupon_id` INT NOT NULL AUTO_INCREMENT,
   `name` VARCHAR(40) NOT NULL COMMENT '券名称',
@@ -514,7 +341,6 @@ CREATE TABLE IF NOT EXISTS `coupon` (
   CONSTRAINT `ck_coupon_amount` CHECK (`amount` > 0 AND `min_amount` >= 0 AND `total_qty` >= 0 AND `per_limit` >= 1) ENFORCED
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='优惠券模板表';
 
--- 顾客持有的券：模板改价不影响已发出的券
 CREATE TABLE IF NOT EXISTS `customer_coupon` (
   `id` INT NOT NULL AUTO_INCREMENT,
   `coupon_id` INT NOT NULL COMMENT '券模板ID',
@@ -532,7 +358,6 @@ CREATE TABLE IF NOT EXISTS `customer_coupon` (
   KEY `idx_coupon_template` (`coupon_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='顾客优惠券表';
 
--- 增值服务：骑行保险、头盔、送车上门等
 CREATE TABLE IF NOT EXISTS `addon_item` (
   `addon_id` INT NOT NULL AUTO_INCREMENT,
   `name` VARCHAR(30) NOT NULL COMMENT '服务名称',
@@ -546,7 +371,6 @@ CREATE TABLE IF NOT EXISTS `addon_item` (
   KEY `idx_addon_status_sort` (`status`, `sort_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='增值服务项表';
 
--- 订单增值服务快照：名称与单价在下单时固化
 CREATE TABLE IF NOT EXISTS `order_addon` (
   `id` INT NOT NULL AUTO_INCREMENT,
   `order_id` INT NOT NULL,
@@ -561,7 +385,6 @@ CREATE TABLE IF NOT EXISTS `order_addon` (
   KEY `idx_addon_order` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单增值服务明细表';
 
--- 积分流水：只增不改，余额随每次变动落快照
 CREATE TABLE IF NOT EXISTS `point_log` (
   `id` INT NOT NULL AUTO_INCREMENT,
   `customer_id` INT NOT NULL,
@@ -576,7 +399,6 @@ CREATE TABLE IF NOT EXISTS `point_log` (
   KEY `idx_point_order` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='顾客积分流水表';
 
--- 交接班：开班备用金、交班汇总与现金差额
 CREATE TABLE IF NOT EXISTS `shift` (
   `shift_id` INT NOT NULL AUTO_INCREMENT,
   `shift_no` VARCHAR(30) NOT NULL COMMENT '班次号',
@@ -601,7 +423,6 @@ CREATE TABLE IF NOT EXISTS `shift` (
   KEY `idx_shift_open_time` (`open_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='交接班表';
 
--- 订单变更：换车 / 改期的前后快照与差价
 CREATE TABLE IF NOT EXISTS `order_change` (
   `change_id` INT NOT NULL AUTO_INCREMENT,
   `order_id` INT NOT NULL,
@@ -623,7 +444,6 @@ CREATE TABLE IF NOT EXISTS `order_change` (
   KEY `idx_order_change_time` (`create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单变更记录表';
 
--- 电子合同：正文快照 + SHA-256 哈希 + 手写签名图
 CREATE TABLE IF NOT EXISTS `contract` (
   `contract_id` INT NOT NULL AUTO_INCREMENT,
   `contract_no` VARCHAR(40) NOT NULL COMMENT '合同编号',

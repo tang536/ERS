@@ -1,13 +1,6 @@
 import Icon from './Icon'
 import type { PopularVehicle } from '../types'
 
-/**
- * 顾客端车辆卡片：线上租车页「最近热销」与「全部车辆」列表页共用，
- * 保证两处视觉一致；选中态由父级传入 active 控制。
- *
- * 只展示顾客该看的字段（车型/图片/状态/租金押金/近 30 天成单量），
- * 不含购入价、车架号等经营数据 —— 与后端 PopularVehicleDto 的窄投影对应。
- */
 export default function VehicleCard({
   vehicle,
   active = false,

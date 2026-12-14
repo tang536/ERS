@@ -6,15 +6,12 @@ namespace ERental.Services;
 
 public class PrintService(AppDbContext db, ReportService reports)
 {
-    //小票用等宽字符画的分隔线
     private const string Separator = "----------------------------------------";
-    //小票上所有「分钟级」时间统一这个格式
     private const string DateFormatMinute = "yyyy-MM-dd HH:mm";
 
     private readonly AppDbContext _db = db;
     private readonly ReportService _reports = reports;
 
-    ///<summary>报表打印视图：把统计看板的结果渲染成一张带打印样式的 HTML</summary>
     public async Task<string> ReportHtml(DateTime? from = null, DateTime? to = null)
     {
         var r = await _reports.GetDashboard(from, to);
@@ -27,7 +24,6 @@ public class PrintService(AppDbContext db, ReportService reports)
         sb.Append("table{border-collapse:collapse;width:100%;margin-top:12px}");
         sb.Append("th,td{border:1px solid #C0392B;padding:6px 10px;font-size:13px;text-align:left}");
         sb.Append("th{background:#FAECE9;width:220px}");
-        //打印时去掉页边距
         sb.Append("@media print{body{margin:0}}</style></head><body>");
         sb.Append("<h1>途电驿站租赁系统 · 经营报表</h1>");
         sb.Append($"<p class=\"meta\">统计区间：{range}\u3000生成时间：{AppClock.Now:yyyy-MM-dd HH:mm}</p>");
@@ -86,11 +82,9 @@ public class PrintService(AppDbContext db, ReportService reports)
         sb.AppendLine(Separator);
         sb.AppendLine($"实际租金：¥{settle.ActualRent:F2}");
         sb.AppendLine($"逾期费用：¥{settle.OverdueFee:F2}");
-        //逾期费是「超出约定还车时间那一段」的租金，属租金的特殊形式，小票上给一条合计
         sb.AppendLine($"租金合计：¥{settle.ActualRent + settle.OverdueFee:F2}");
         sb.AppendLine($"损坏费用：¥{settle.DamageFee:F2}");
         sb.AppendLine(Separator);
-        //退款里含「预付租金多退的部分」，不只是押金
         sb.AppendLine($"退还金额：¥{settle.RefundAmount:F2}");
         sb.AppendLine($"补缴金额：¥{settle.SupplementAmount:F2}");
         sb.AppendLine($"结算时间：{settle.SettleTime:yyyy-MM-dd HH:mm}");
@@ -101,13 +95,11 @@ public class PrintService(AppDbContext db, ReportService reports)
         return sb.ToString();
     }
 
-    ///<summary>订单明细导出</summary>
     public async Task<string> OrderListCsv(string? status, string? keyword, DateTime? dateFrom = null, DateTime? dateTo = null)
     {
         var q = _db.RentalOrders.AsNoTracking().Include(o => o.Customer).Include(o => o.Vehicle).AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(status)) q = q.Where(o => o.OrderStatus == status);
-        //导出与界面同口径：界面按起租日期圈了范围，导出的明细也必须只含这些单
         if (dateFrom.HasValue) q = q.Where(o => o.LeaseStart >= dateFrom.Value.Date);
         if (dateTo.HasValue) q = q.Where(o => o.LeaseStart < dateTo.Value.Date.AddDays(1));
         if (!string.IsNullOrWhiteSpace(keyword))
@@ -133,7 +125,6 @@ public class PrintService(AppDbContext db, ReportService reports)
         return sb.ToString();
     }
 
-    ///<summary>维保记录导出</summary>
     public async Task<string> MaintenanceListCsv(string? status)
     {
         var q = _db.MaintenanceOrders.AsNoTracking().Include(m => m.Vehicle).AsQueryable();
@@ -155,14 +146,12 @@ public class PrintService(AppDbContext db, ReportService reports)
         return sb.ToString();
     }
 
-    ///<summary>CSV 字段转义：含逗号/双引号/换行时用双引号包裹，内部引号翻倍</summary>
     private static string Csv(string? s)
     {
         var v = s ?? string.Empty;
         return v.Contains(',') || v.Contains('"') || v.Contains('\n') ? '"' + v.Replace("\"", "\"\"") + '"' : v;
     }
 
-    ///<summary>小票上的身份证号脱敏</summary>
     internal static string MaskIdCard(string? idCard)
     {
         var s = (idCard ?? string.Empty).Trim();

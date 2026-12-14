@@ -2,17 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import jsQR from 'jsqr'
 import Icon from '@/components/Icon'
 
-/** 交给 jsQR 解码前把画面缩到这个宽度：足够解出二维码，又不会每帧都卡住主线程 */
 const DECODE_WIDTH = 720
 
 interface QrScannerProps {
-  /** 扫描成功回调，参数为二维码原文 */
   onDetected: (text: string) => void
-  /** 关闭扫描器（父组件负责卸载或隐藏） */
   onClose: () => void
 }
 
-/** 扫码成功提示音（WebAudio 合成，不依赖音频文件） */
 function beep() {
   try {
     const Ctx = (window.AudioContext || (window as any).webkitAudioContext)
@@ -28,29 +24,9 @@ function beep() {
     osc.start()
     osc.stop(ctx.currentTime + 0.09)
     osc.onended = () => ctx.close()
-  } catch { /* 忽略：提示音失败不影响扫码 */ }
+  } catch {  }
 }
 
-/**
- * 主动扫码器：调用设备摄像头对准二维码扫描。
- *
- * 与「扫码枪输入」互补——扫码枪/手工输入走 VehicleQrLookup 的输入框，
- * 本组件走摄像头实时识别。
- *
- * 解码引擎有两套，运行时自动选：
- *   1. 原生 BarcodeDetector —— 但必须先探测 `getSupportedFormats()` 里是否真有 qr_code。
- *      该 API 只在 macOS / ChromeOS / Android 上有真实后端；Windows / Linux 上要么
- *      构造函数不存在（Edge / Chrome 直接 undefined），要么存在但返回空数组，
- *      此时「能拿到摄像头画面却一张也解不出来」——所以不能只看构造函数是否存在。
- *   2. jsQR —— 纯 JS 解码器，抓帧到 canvas 后逐像素解，任何浏览器都能跑。
- *      Windows / Linux / Firefox / iOS Safari 走这一条。
- *
- * 浏览器约束（重要）：仅在「安全上下文」才能调用摄像头——
- *   · 电脑本机 localhost 访问 ✅
- *   · 站点部署为 HTTPS ✅
- *   · 手机通过 http://局域网IP:5173 访问 ❌（浏览器会禁用摄像头）
- * 非安全上下文下组件会给出明确提示，不会静默失败。
- */
 export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -64,7 +40,7 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
   const [error, setError] = useState('')
   const [torchOn, setTorchOn] = useState(false)
   const [hasTorch, setHasTorch] = useState(false)
-  const [nonce, setNonce] = useState(0) // 重试计数：变化即重新走启动流程
+  const [nonce, setNonce] = useState(0)
 
   const stopStream = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current)
@@ -73,7 +49,6 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
     streamRef.current = null
   }, [])
 
-  // 检测循环：每 ~150ms 取视频当前帧解码一次
   const detectLoop = useCallback(() => {
     if (doneRef.current) return
     const video = videoRef.current
@@ -88,16 +63,14 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
       onDetected(text.trim())
     }
 
-    // 引擎 1：原生 BarcodeDetector
     if (engineRef.current === 'native' && detectorRef.current) {
       detectorRef.current.detect(video).then(results => {
         const h = results.find(r => r.format === 'qr_code' || r.rawValue)
         if (h?.rawValue) hit(h.rawValue)
-      }).catch(() => { /* 单帧识别失败静默跳过 */ })
+      }).catch(() => {  })
       return
     }
 
-    // 引擎 2：jsQR —— 抓帧贴到 canvas，再逐个像素解
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d', { willReadFrequently: true })
     if (!canvas || !ctx) return
@@ -112,10 +85,9 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
       const frame = ctx.getImageData(0, 0, w, h)
       const res = jsQR(frame.data, w, h, { inversionAttempts: 'dontInvert' })
       if (res?.data) hit(res.data)
-    } catch { /* 单帧抓取/解码失败静默跳过 */ }
+    } catch {  }
   }, [onDetected, stopStream])
 
-  // 启动摄像头（nonce 变化时重跑，用于「重试」）
   useEffect(() => {
     doneRef.current = false
     detectorRef.current = null
@@ -140,16 +112,14 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
       const video = videoRef.current
       if (video) {
         video.srcObject = stream
-        try { await video.play() } catch { /* 自动播放被拦时画面出现后用户可手动触发 */ }
+        try { await video.play() } catch {  }
       }
-      // 手电筒能力探测（部分安卓浏览器支持）
       const track = stream.getVideoTracks()[0]
       try {
         const caps: any = (track as any).getCapabilities?.()
         if (caps && 'torch' in caps) setHasTorch(true)
-      } catch { /* 忽略 */ }
+      } catch {  }
       if (cancelled) return
-      // 选择解码引擎：只有原生后端真的能解 qr_code 时才用它，否则一律走 jsQR
       try {
         const BD: any = (window as any).BarcodeDetector
         const fmts: string[] | undefined = BD?.getSupportedFormats ? await BD.getSupportedFormats() : undefined
@@ -157,7 +127,7 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
           detectorRef.current = new BD({ formats: ['qr_code'] })
           engineRef.current = 'native'
         }
-      } catch { /* 探测或构造失败 → 留在 jsQR */ }
+      } catch {  }
       if (cancelled) return
       setPhase('scanning')
       timerRef.current = window.setInterval(detectLoop, 150)
@@ -182,7 +152,6 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
     }
   }, [nonce, detectLoop])
 
-  // 卸载时务必释放摄像头（否则硬件指示灯会一直亮着）
   useEffect(() => stopStream, [stopStream])
 
   const toggleTorch = async () => {
@@ -191,7 +160,7 @@ export default function QrScanner({ onDetected, onClose }: QrScannerProps) {
     try {
       await track.applyConstraints({ advanced: [{ torch: !torchOn } as any] })
       setTorchOn(v => !v)
-    } catch { /* 部分设备不支持，忽略 */ }
+    } catch {  }
   }
 
   return (

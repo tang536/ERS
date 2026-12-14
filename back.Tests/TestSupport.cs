@@ -8,18 +8,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ERental.Tests;
 
-/// <summary>测试用的「未配置 Redis」实例：所有读写直接回落，不依赖本机 Redis 服务。</summary>
 internal static class TestRedis
 {
     public static RedisState Disabled() => new(new ConfigurationBuilder().Build(), NullLogger<RedisState>.Instance);
 }
 
-/// <summary>
-/// MySQL 集成测试用的事实标记：只有显式配置了测试服务器连接串才执行。
-/// 连接串指向「服务器级」账号（不要带生产库名），测试会另建一个随机命名的临时库，
-/// 跑完即删，不会触碰开发/演示数据。
-/// <para>设置方式：<c>$env:ERENTAL_TEST_CONNECTION="Server=127.0.0.1;Port=3306;User=root;Password=***;SslMode=Disabled;AllowPublicKeyRetrieval=true"</c></para>
-/// </summary>
 public sealed class MySqlFactAttribute : FactAttribute
 {
     public MySqlFactAttribute()
@@ -29,7 +22,6 @@ public sealed class MySqlFactAttribute : FactAttribute
     }
 }
 
-/// <summary>一次集成测试的临时数据库：建库 → 建表 → 安装视图/触发器 → 用完后 DROP</summary>
 internal sealed class TestDatabase : IDisposable
 {
     public AppDbContext Db { get; }
@@ -58,13 +50,9 @@ internal sealed class TestDatabase : IDisposable
             .AddInterceptors(new MySqlSessionTimeZoneInterceptor())
             .Options;
         var db = new AppDbContext(options);
-        // 建表：EF 模型一次建全。视图映射用 ToView，不会建出同名空表。
         db.Database.EnsureCreated();
-        // 客户表 member_level 是指向 member_rights 的外键，实体默认等级「普通会员」必须先存在，
-        // 否则所有「建客户」的集成测试都会撞 FK_customer_member_rights_member_level。
         db.MemberRights.Add(MemberRights.Create("普通会员", 1.00m, null, null, "会员专享活动"));
         db.SaveChanges();
-        // 安装 objects.sql：视图/函数/触发器/存储过程都按生产同一份脚本安装。
         SchemaObjects.EnsureInstalled(db);
 
         return new TestDatabase(db, name, server);

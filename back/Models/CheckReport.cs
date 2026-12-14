@@ -39,14 +39,11 @@ public class CheckReport
     [Column("operator_id")]
     public int? OperatorId { get; private set; }
 
-    ///<summary>生成人（盘点报表由谁出具，用于责任追溯）</summary>
     [ForeignKey("OperatorId")]
     public SystemUser? Operator { get; init; }
 
-    ///<summary>本报表覆盖的盘点明细（一次盘点生成一份报表，报表与明细是一对多）</summary>
     private readonly List<CarCheckList> _details = [];
     [JsonIgnore] public IReadOnlyCollection<CarCheckList> Details => _details;
-    ///<summary>盘点报表</summary>
     public static CheckReport Create(
         (string ReportNo, DateTime CheckDate) basic,
         (int TotalCount, int MatchCount, int DiffCount) stats,

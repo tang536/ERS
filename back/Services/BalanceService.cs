@@ -7,10 +7,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-///<summary>支付渠道余额查询服务：对接支付宝/微信支付官方接口，取企业账户可用余额</summary>
 public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatPayService wechat, BankPayService bank, ILogger<BalanceService> logger, IHttpClientFactory httpFactory)
 {
-    ///<summary>余额查询状态：通道未配置</summary>
     private const string StatusNotConfigured = "not_configured";
 
     private readonly AppDbContext _db = db;
@@ -20,34 +18,25 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
     private readonly ILogger<BalanceService> _logger = logger;
     private readonly IHttpClientFactory _httpFactory = httpFactory;
 
-    ///<summary>余额缓存时长（分钟）</summary>
     public const int CacheMinutes = 5;
 
-    ///<summary>单次官方接口请求超时（秒）</summary>
     private const int RequestTimeoutSeconds = 8;
 
-    ///<summary>失败后的额外重试次数（不含首次）</summary>
     private const int MaxRetries = 2;
 
-    ///<summary>失败负缓存时长（分钟）</summary>
     private const int FailureCacheMinutes = 1;
 
-    ///<summary>重试的基准退避（毫秒），第 n 次重试等待 base*2^(n-1)</summary>
     private const int RetryBaseDelayMs = 300;
 
-    ///<summary>进程内缓存：渠道 → (余额,抓取时刻,抓取时的单调计时)</summary>
     private static readonly Dictionary<string, (BalanceDto Value, DateTime At, long Ticks)> Cache = new();
 
-    ///<summary>缓存与重试状态会跨请求读写，用锁保护</summary>
     private static readonly Lock CacheLock = new();
 
-    ///<summary>清空缓存（保存凭证后调用：凭证变了，旧余额缓存已不代表同一账户）</summary>
     public static void InvalidateCache()
     {
         lock (CacheLock) Cache.Clear();
     }
 
-    ///<summary>取三个渠道（支付宝/微信/银行卡）的余额+本地账目对照 三个渠道必须串行查询</summary>
     public async Task<BalanceOverviewDto> GetOverviewAsync(bool force = false)
     {
         var items = new List<BalanceDto>
@@ -57,7 +46,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
             await GetBankBalanceAsync(force)
         };
 
-        //本地实收=钱到过账的全部支付
         var paid = await _db.PaymentRecords.AsNoTracking().Where(p => PayStatuses.MoneyArrived.Contains(p.PayStatus)).SumAsync(p => (decimal?)p.PayAmount) ?? 0m;
 
         var unpaid = await _db.RentalOrders.AsNoTracking().Where(o => o.OrderStatus == "待支付").SumAsync(o => (decimal?)(o.TotalRent + o.Deposit)) ?? 0m;
@@ -72,8 +60,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         };
     }
 
-    //══════════════════════════════════════════════════════支付宝：alipay.fund.account.query（账户余额查询）══════════════════════════════════════════════════════
-
     private async Task<BalanceDto> GetAlipayBalanceAsync(bool force)
     {
         var dto = NewDto("alipay", "企业支付宝");
@@ -86,7 +72,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
             return dto;
         }
 
-        //PID 是 alipay.fund.account.query 的必填项（官方要求等于请求方 PID）
         if (string.IsNullOrWhiteSpace(rt.Pid))
         {
             dto.Status = StatusNotConfigured;
@@ -101,7 +86,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         });
     }
 
-    ///<summary>发一次支付宝余额查询</summary>
     private async Task<(bool Ok, decimal? Amount, decimal? Total, decimal? Frozen, string? Error)>
         TryAlipayOnceAsync(PayRuntime rt, string method)
     {
@@ -116,7 +100,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
                 ["sign_type"] = "RSA2",
                 ["timestamp"] = AppClock.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 ["version"] = "1.0",
-                //alipay.fund.account.query 的业务参数（依官方文档）：account_type=ACCTRANS_ACCOUNT 查询的账号类型
                 ["biz_content"] = $"{{\"account_type\":\"ACCTRANS_ACCOUNT\"," + $"\"alipay_user_id\":\"{rt.Pid}\"}}"
             };
             parameters["sign"] = AlipaySigner.Sign(AlipaySigner.BuildSignContent(parameters), rt.PrivateKey);
@@ -126,15 +109,12 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
             var resp = await http.PostAsync(rt.Gateway.TrimEnd('?') + "?charset=utf-8", new FormUrlEncodedContent(parameters.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value!)));
             var body = await ReadBodyAsync(resp);
 
-            //签名被拒 → 凭证问题，重试也没意义，直接把原因作为错误返回
             if (body.Contains("isv.invalid-signature")) return (false, null, null, null, "签名被拒（应用私钥与平台登记的公钥不配对）");
 
-            //取响应里的可用余额字段
             var amount = ExtractDecimal(body, "available_amount");
             var total = ExtractDecimal(body, "total_amount");
             if (amount == null && total == null)
             {
-                //没取到金额字段：可能是业务错误码（如无权限查余额）
                 return (false, null, null, null, SummarizeAlipayError(body));
             }
             return (true, amount ?? total, total, null, null);
@@ -149,7 +129,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         }
     }
 
-    ///<summary>从支付宝响应里抽取错误码/错误信息</summary>
     private static string SummarizeAlipayError(string body)
     {
         var code = ExtractString(body, "sub_code") ?? ExtractString(body, "code");
@@ -158,13 +137,10 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         return $"官方接口返回：{code ?? "未知错误"} {msg ?? ""}".Trim();
     }
 
-    //══════════════════════════════════════════════════════微信支付：GET /v3/merchant/fund/balance/{account_type}══════════════════════════════════════════════════════
-
     private async Task<BalanceDto> GetWechatBalanceAsync(bool force)
     {
         var dto = NewDto("wechat", "微信支付商户");
 
-        //预检放在重试之外
         var (rt, _) = await _wechat.ResolveAsync();
         if (!rt.Enabled)
         {
@@ -182,12 +158,9 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         return await QueryWithRetryAsync(dto, force, async () =>
         {
             var (ok, available, pending, err) = await _wechat.QueryBalanceAsync();
-            //微信只有「可用余额」与「待结算金额」（pending_amount），没有支付宝那种总额字段
             return (ok, available, available, pending, err);
         });
     }
-
-    //══════════════════════════════════════════════════════银行卡：POST{gateway}/balance
 
     private async Task<BalanceDto> GetBankBalanceAsync(bool force)
     {
@@ -214,9 +187,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         });
     }
 
-    //══════════════════════════════════════════════════════通用：缓存
-
-    ///<summary>三通道共用的「缓存</summary>
     private async Task<BalanceDto> QueryWithRetryAsync(
         BalanceDto dto, bool force,
         Func<Task<(bool Ok, decimal? Available, decimal? Total, decimal? Frozen, string? Error)>> probe)
@@ -231,7 +201,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
             if (attempt > 0)
             {
                 retries = attempt;
-                //指数退避
                 await Task.Delay(RetryBaseDelayMs * (1 << (attempt - 1)));
             }
 
@@ -252,11 +221,8 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
             lastError = err;
         }
 
-        //降级：重试耗尽后回退到缓存的旧值（哪怕已过期），比给管理员一个空白页有用
         return Fallback(dto.Channel, dto, retries, lastError);
     }
-
-    //══════════════════════════════════════════════════════通用：缓存、降级、解析══════════════════════════════════════════════════════
 
     private static BalanceDto NewDto(string channel, string name) => new()
     {
@@ -266,7 +232,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         Source = "none"
     };
 
-    ///<summary>读缓存</summary>
     private static bool TryReadCache(string channel, out BalanceDto dto)
     {
         lock (CacheLock)
@@ -278,7 +243,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
                 var ttl = ttlAll - (int)((Environment.TickCount64 - entry.Ticks) / 1000);
                 if (ttl > 0)
                 {
-                    //从缓存复制一份再改标记
                     var hit = Clone(entry.Value);
                     hit.Source = "cache";
                     hit.CacheTtlSeconds = ttl;
@@ -300,7 +264,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         }
     }
 
-    ///<summary>降级兜底</summary>
     private BalanceDto Fallback(string channel, BalanceDto fresh, int retries, string? error)
     {
         lock (CacheLock)
@@ -323,7 +286,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         fresh.RetryCount = retries;
         fresh.FetchedAt = AppClock.Now;
         fresh.Message = $"查询失败：{error ?? "未知原因"}（已重试 {retries} 次）";
-        //失败也写进缓存（负缓存）
         WriteCache(channel, fresh);
         _logger.LogWarning("余额查询最终失败（渠道 {Channel}，重试 {Retries} 次，原因 {Reason}）", channel, retries, error);
         return fresh;
@@ -345,7 +307,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         Message = s.Message
     };
 
-    ///<summary>用 System</summary>
     private static decimal? ExtractDecimal(string json, string field)
     {
         var s = ExtractString(json, field);
@@ -361,7 +322,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         }
         catch
         {
-            //支付宝响应不是严格 JSON（偶有 GBK 杂质）时退化为简单匹配
             var idx = json.IndexOf($"\"{field}\"", StringComparison.Ordinal);
             if (idx < 0) return null;
             var colon = json.IndexOf(':', idx);
@@ -373,7 +333,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         }
     }
 
-    ///<summary>递归找字段（支付宝把业务字段包在 alipay_fund_account_query_response 里）</summary>
     private static string? FindString(JsonElement el, string field) => el.ValueKind switch
     {
         JsonValueKind.Object => FindInObject(el, field),
@@ -384,10 +343,9 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         JsonValueKind.True => null,
         JsonValueKind.False => null,
         JsonValueKind.Null => null,
-        _ => null                      //未命名枚举值（JsonValueKind 是开放枚举）同样到底
+        _ => null
     };
 
-    ///<summary>对象内查找：先比当前层属性名，再逐个子节点递归</summary>
     private static string? FindInObject(JsonElement el, string field)
     {
         foreach (var p in el.EnumerateObject())
@@ -400,7 +358,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         return null;
     }
 
-    ///<summary>数组内查找：按元素顺序取第一个命中的（支付宝偶尔把结果包成列表）</summary>
     private static string? FindInArray(JsonElement el, string field)
     {
         foreach (var item in el.EnumerateArray())
@@ -411,7 +368,6 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         return null;
     }
 
-    ///<summary>字段取值：字符串直接取原文，其余类型（数字/布尔）走 ToString，保持原有取数口径</summary>
     private static string? FieldText(JsonElement value)
         => value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString();
 
@@ -422,7 +378,7 @@ public class BalanceService(AppDbContext db, PayConfigService payConfig, WechatP
         if (!string.IsNullOrEmpty(charset))
         {
             try { return Encoding.GetEncoding(charset).GetString(bytes); }
-            catch {/* 编码名不支持，走兜底 */}
+            catch {}
         }
         try { return Encoding.GetEncoding("GBK").GetString(bytes); }
         catch { return Encoding.UTF8.GetString(bytes); }

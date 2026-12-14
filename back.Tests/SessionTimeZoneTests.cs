@@ -2,7 +2,6 @@ using ERental.Data;
 
 namespace ERental.Tests;
 
-/// <summary>会话时区格式化：MySQL 只接受 ±HH:MM 形式的数字偏移</summary>
 public class SessionTimeZoneTests
 {
     [Theory]

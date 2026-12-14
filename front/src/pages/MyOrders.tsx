@@ -17,12 +17,6 @@ import { SettleCard, OrphanSupplementCard } from './components/SettleCards'
 
 const PAGE_SIZE = 6
 
-/**
- * 我的租赁订单 + 归还结算单。
- *
- * 两个列表在同一页并列：桌面左右两栏同时可见，窄屏用两个并列页签切换。
- * 订单卡片以车辆图片为主视觉；结算单只回答租金、押金、补缴。
- */
 export default function MyOrders() {
   const { toast, confirm } = useUI()
   const { user } = useAuth()
@@ -33,17 +27,12 @@ export default function MyOrders() {
   const [keyword, setKeyword] = useState(searchParams.get('q') || '')
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
-  // 实名状态以服务端档案为准（本地缓存可能过期）
   const [profileVerified, setProfileVerified] = useState<boolean | null>(null)
-  // 小票打印：顾客可对本人任意订单自助打印（后端按 Token 校验归属）
   const [receipt, setReceipt] = useState<string | null>(null)
-  // 待支付倒计时：每秒减 1，用于给「待支付」订单展示剩余支付时间（超时会被系统自动取消）
   const [now, setNow] = useState(Date.now())
-  /** 电子合同弹窗：未签署可手写签名，已签署只读 */
   const [contractOrder, setContractOrder] = useState<{ orderId: number; orderNo: string } | null>(null)
   const [returnOrder, setReturnOrder] = useState<any | null>(null)
   const [reviewOrder, setReviewOrder] = useState<any | null>(null)
-  /** 窄屏下列宽不够并排两张表：用两个并列页签切换，桌面上仍然两表同屏 */
   const [activeBoard, setActiveBoard] = useState<'orders' | 'settles'>('orders')
 
   const load = () => {
@@ -56,15 +45,12 @@ export default function MyOrders() {
 
   useEffect(() => { load() }, [keyword])
 
-
-  // 订单历史按 6 条/页浏览：十几条订单一屏铺开会把页面拉到几千像素
   useEffect(() => { setPage(1) }, [keyword])
   useEffect(() => {
     const maxPage = Math.max(1, Math.ceil(list.length / PAGE_SIZE))
     if (page > maxPage) setPage(maxPage)
   }, [list.length, page])
 
-  // 从服务端拉取最新实名状态（避免本地缓存的 profileCompleted 过期）
   useEffect(() => {
     if (!user?.userId) return
     customerApi.get(user.userId)
@@ -75,7 +61,6 @@ export default function MyOrders() {
       .catch(() => setProfileVerified(null))
   }, [user?.userId])
 
-  // 倒计时驱动：只在页面上存在「待支付」订单时才跑，避免无意义的每秒重渲染
   useEffect(() => {
     const hasPending = list.some(o => o.orderStatus === '待支付')
     if (!hasPending) return
@@ -83,7 +68,6 @@ export default function MyOrders() {
     return () => window.clearInterval(t)
   }, [list])
 
-  /** 把后端给的 payRemainSeconds 换算成当前剩余秒数（本地每秒递减，避免频繁请求） */
   const remainOf = (o: any) => {
     if (o.orderStatus !== '待支付' || !o.payDeadline) return null
     const remain = Math.floor((new Date(o.payDeadline).getTime() - now) / 1000)
@@ -103,7 +87,6 @@ export default function MyOrders() {
     } catch (e: any) { toast(e?.message || '小票获取失败', 'error') }
   }
 
-  /** 取消待支付订单：立即释放车辆，不用干等超时 */
   const handleCancelPending = async (o: any) => {
     const ok = await confirm({
       title: '取消订单',
@@ -120,14 +103,8 @@ export default function MyOrders() {
     } catch (e: any) { toast(e?.message || '取消失败', 'error') }
   }
 
-  /** 继续支付：跳回支付页 */
   const handlePay = (o: any) => navigate(`/pay/${o.orderNo}`)
 
-
-  /**
-   * 自助申请还车（无论是否到期都可申请）。这里只提交申请，不直接改订单状态——
-   * 车况、费用要由门店确认，顾客自己点了就把钱退了会让门店失去控制。
-   */
   const handleEarlyReturn = async (o: any) => {
     const ok = await confirm({
       title: '申请还车',
@@ -139,7 +116,6 @@ export default function MyOrders() {
     try {
       await orderApi.requestEarlyReturn(o.orderId)
       toast('申请已提交，请等待门店审核', 'success')
-      // 重新拉列表，让「待审核」标记立刻出现
       const res: any = await orderApi.list(undefined, keyword || undefined)
       setList(res.data || [])
     } catch (e: any) { toast(e?.message || '申请失败', 'error') }

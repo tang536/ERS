@@ -1,37 +1,18 @@
 ﻿namespace ERental.DTOs;
 
-/// <summary>
-/// 通用分页结果：列表接口传了 <c>pageSize</c> 时返回本结构，不传时返回全量数组。
-/// 为什么按「传参才分页」设计，而不是一律返回分页信封：
-/// 顾客端的选车、可用车辆、二维码查询等场景本来就只取小结果集，信封会让这些调用全部多拆一层；
-/// 而管理端的长列表（车辆/订单/客户）才需要分页。两种取法共用同一个接口，调用方按需选择。
-/// </summary>
 public sealed record PagedResult<T>(List<T> Items, int Total, int Page, int PageSize)
 {
-    /// <summary>总页数（至少 1，避免前端算出 0 页）</summary>
     public int PageCount => PageSize <= 0 ? 1 : Math.Max(1, (int)Math.Ceiling(Total / (double)PageSize));
 }
 
-/// <summary>分页参数的统一归一化：页码从 1 开始，单页上限 200，避免一次拉爆数据库</summary>
 public static class Paging
 {
-    /// <summary>单页最大条数</summary>
     public const int MaxPageSize = 200;
 
-    /// <summary>
-    /// 不分页接口的硬上限。顾客选车、下拉框、看板等场景确实需要一次取全量，
-    /// 但「一次全量」必须有一条明确的天花板：数据涨到几万条时，既不拖垮数据库，
-    /// 也不让服务端把整表塞进内存。超过上限由调用方改走分页参数，而不是静默截断。
-    /// </summary>
     public const int MaxUnpagedRows = 2000;
 
-    /// <summary>按默认 10 条/页归一化（前端不传时用）</summary>
     public const int DefaultPageSize = 10;
 
-    /// <summary>
-    /// 归一化 (page, pageSize)：page≤0 → 1；pageSize 超限 → 200。
-    /// 返回的 Take=0 表示"不分页"（调用方应返回全量，但最多 <see cref="MaxUnpagedRows"/> 条）。
-    /// </summary>
     public static (int Page, int Size, int Skip, int Take) Normalize(int page, int pageSize)
     {
         if (pageSize <= 0) return (1, 0, 0, 0);

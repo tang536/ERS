@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 
 namespace ERental.Services;
 
-///<summary>支付凭证的存取与「三级自动降级」判定</summary>
 public partial class PayConfigService(
     AppDbContext db,
     IOptions<LanOptions> lan,
@@ -22,13 +21,11 @@ public partial class PayConfigService(
     private readonly SecretProvider _secrets = secrets;
     private readonly IHttpContextAccessor _httpContext = httpContext;
 
-    ///<summary>允许作为支付回跳源的显式白名单：优先 Payment:AllowedOrigins，兼容 Cors:AllowedOrigins</summary>
     private readonly string[] _allowedReturnOrigins =
         configuration.GetSection("Payment:AllowedOrigins").Get<string[]>()
         ?? configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
         ?? [];
 
-    ///<summary>允许的回跳源正则：与 CORS 共用一套内网/本机规则</summary>
     private readonly Regex[] _allowedReturnOriginPatterns =
     [
         .. (configuration.GetSection("Payment:AllowedOriginPatterns").Get<string[]>()
@@ -37,46 +34,34 @@ public partial class PayConfigService(
             .Select(p => new Regex(p, RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromMilliseconds(200)))
     ];
 
-    ///<summary>局域网回环地址识别：整段 localhost/127</summary>
     [GeneratedRegex(@"^https?://(localhost|127\.0\.0\.1)(:|/|$)")]
     private static partial Regex LocalHostUrlRegex();
 
-    ///<summary>局域网回环前缀（含可选端口）：用于把历史遗留地址整段重写为本机 IP+当前端口</summary>
     [GeneratedRegex(@"^https?://(localhost|127\.0\.0\.1)(:\d+)?")]
     private static partial Regex LocalHostPrefixRegex();
 
-    ///<summary>局域网模式下按需覆盖为「本机 IP+当前前端端口」</summary>
     private readonly LanOptions _lan = lan.Value;
 
-    ///<summary>支付配置项的键前缀</summary>
     public const string Prefix = "pay.";
 
-    //── 生产环境凭证 ──
     public const string KeyProdEnabled = Prefix + "prod_enabled";
     public const string KeyProdAppId = Prefix + "prod_appid";
     public const string KeyProdPrivateKey = Prefix + "prod_private_key";
     public const string KeyProdGateway = Prefix + "prod_gateway";
 
-    //── 沙箱环境凭证 ──
     public const string KeySandboxAppId = Prefix + "sandbox_appid";
     public const string KeySandboxPrivateKey = Prefix + "sandbox_private_key";
     public const string KeySandboxGateway = Prefix + "sandbox_gateway";
 
-    //── 两级共用的支付宝公钥（验签用） ──支付宝公钥是"支付宝的"公钥
     public const string KeyProdAlipayPublicKey = Prefix + "prod_alipay_public_key";
     public const string KeySandboxAlipayPublicKey = Prefix + "sandbox_alipay_public_key";
 
-    //── 支付宝会员 ID
     private const string KeyProdPid = Prefix + "prod_pid";
     private const string KeySandboxPid = Prefix + "sandbox_pid";
 
-    //── 回调地址
     public const string KeyNotifyUrl = Prefix + "notify_url";
     public const string KeyReturnUrl = Prefix + "return_url";
 
-    //══════════════════════════════════════════════════════════════════「微信支付/银行卡支付」的配置键
-
-    //── 微信支付（APIv3） ──cert_serial：商户 API 证书序列号（40 位十六进制）
     public const string KeyWechatEnabled = Prefix + "wechat_enabled";
     public const string KeyWechatAppId = Prefix + "wechat_appid";
     public const string KeyWechatMchId = Prefix + "wechat_mchid";
@@ -88,67 +73,52 @@ public partial class PayConfigService(
     public const string KeyWechatPlatformKey = Prefix + "wechat_platform_key";
     public const string KeyWechatPayMode = Prefix + "wechat_pay_mode";
 
-    ///<summary>微信支付方式：H5 跳转（历史默认）</summary>
     public const string WechatPayModeH5 = "h5";
 
-    ///<summary>微信支付方式：Native 扫码</summary>
     public const string WechatPayModeNative = "native";
 
-    //── 银行卡支付（通用收银网关） ──网关协议采用业内通行的「参数签名跳转+回调验签」：选定机构后填其网关地址与签名密钥即可
     public const string KeyBankEnabled = Prefix + "bank_enabled";
     public const string KeyBankMerchantNo = Prefix + "bank_merchant_no";
     public const string KeyBankGateway = Prefix + "bank_gateway";
     public const string KeyBankSignKey = Prefix + "bank_sign_key";
     public const string KeyBankNotifyUrl = Prefix + "bank_notify_url";
-    //退款地址非必填：留空时由支付网关推导（/pay → /refund，其余追加 /refund）
     public const string KeyBankRefundUrl = Prefix + "bank_refund_url";
 
-    //查单/余额地址同样非必填：通用收银网关没有统一协议
     public const string KeyBankQueryUrl = Prefix + "bank_query_url";
     public const string KeyBankBalanceUrl = Prefix + "bank_balance_url";
 
-    ///<summary>支付模式：生产/沙箱/模拟</summary>
     public const string ModeProd = "生产";
     private const string ModeSandbox = "沙箱";
     public const string ModeMock = "模拟";
 
-    ///<summary>把支付方式归一到合法取值</summary>
     public static string NormalizeWechatPayMode(string? value) => string.Equals(value?.Trim(), WechatPayModeNative, StringComparison.OrdinalIgnoreCase) ? WechatPayModeNative : WechatPayModeH5;
 
     private const string DefaultProdGateway = "https://openapi.alipay.com/gateway.do";
     private const string DefaultSandboxGateway = "https://openapi-sandbox.dl.alipaydev.com/gateway.do";
 
-    ///<summary>回调地址兜底：管理员没填（或填的仍是 localhost）时，按当前运行环境给一个能用的值</summary>
     private string FallbackLocalUrl(string configured, string path)
     {
         var value = configured.Trim();
         string? ip = null;
         if (_lan.Enabled) ip = string.IsNullOrWhiteSpace(_lan.Host) ? NetworkHelper.ResolveLanIp() : _lan.Host.Trim();
 
-        //非局域网模式：原样返回，行为与改造前完全一致
         if (string.IsNullOrWhiteSpace(ip)) return value;
 
-        //后端自身监听的明文端口
-        var notifyBase = $"http://{ip}:5105";//NOSONAR 后端只监听明文端口，TLS 在外层反向代理终止
+        var notifyBase = $"http://{ip}:5105";
         var isNotify = path.Contains("notify");
-        //前端入口：协议由 Lan:FrontScheme 决定，默认 https
         var frontBase = $"{NormalizeFrontScheme(_lan.FrontScheme)}://{ip}:{_lan.CustomerPort}";
 
         if (string.IsNullOrWhiteSpace(value)) return isNotify ? $"{notifyBase}/{path}" : $"{frontBase}/{path}";
 
-        //局域网模式下，历史遗留的 localhost 地址必须整段重写：只替换主机名的话
         if (LocalHostUrlRegex().IsMatch(value)) return LocalHostPrefixRegex().Replace(value, isNotify ? notifyBase : frontBase);
 
         return value.Replace("localhost", ip).Replace("127.0.0.1", ip);
     }
 
-    ///<summary>只接受 http/https，其余（含空值、历史脏值）按 https 处理</summary>
     private static string NormalizeFrontScheme(string? scheme) => string.Equals(scheme?.Trim(), "http", StringComparison.OrdinalIgnoreCase) ? "http" : "https";
 
-    ///<summary>回跳地址兜底的公开入口（微信/银行卡通道构建跳转与回调地址用）</summary>
     public string FallbackChannelUrl(string configured, string path) => FallbackLocalUrl(configured, path);
 
-    ///<summary>从请求头还原「用户此刻访问的源」，供调用方拼回跳/通知地址</summary>
     public static string? ResolveClientOrigin(string? explicitOrigin, string? referer)
     {
         if (!string.IsNullOrWhiteSpace(explicitOrigin)) return explicitOrigin.Trim();
@@ -156,7 +126,6 @@ public partial class PayConfigService(
         return Uri.TryCreate(referer.Trim(), UriKind.Absolute, out var uri) ? $"{uri.Scheme}://{uri.Authority}" : null;
     }
 
-    ///<summary>构建「支付完成后回跳的前端地址」：只接受白名单/同源/本机来源，否则回落到配置值</summary>
     public async Task<string> BuildReturnUrlAsync(string? origin, string path)
     {
         var normalized = NormalizeOrigin(origin);
@@ -167,11 +136,6 @@ public partial class PayConfigService(
         return FallbackChannelUrl(configured, path);
     }
 
-    ///<summary>
-    /// 构建「支付平台异步通知地址」：通知地址必须由服务端配置或局域网兜底决定，
-    /// 绝不能再由客户端 Origin 拼接——否则攻击者可以把 notify_url 指向自己的服务器，
-    /// 从而接收支付平台回调里的验签前参数并做重放/钓鱼。
-    /// </summary>
     public async Task<string> BuildNotifyUrlAsync(string path)
     {
         var raw = await GetRawAsync();
@@ -179,7 +143,6 @@ public partial class PayConfigService(
         return FallbackChannelUrl(configured, path);
     }
 
-    ///<summary>校验并规范化浏览器传来的 origin：协议、路径、用户信息之外，还必须通过来源白名单</summary>
     private string? NormalizeOrigin(string? origin)
     {
         if (string.IsNullOrWhiteSpace(origin)) return null;
@@ -192,14 +155,6 @@ public partial class PayConfigService(
         return IsAllowedOrigin(normalized, uri) ? normalized : null;
     }
 
-    ///<summary>
-    /// 回跳源白名单：
-    ///   ① 配置里的精确来源；
-    ///   ② 配置里的正则（本机/内网段）；
-    ///   ③ 当前请求自身的源（生产同源反代场景）；
-    ///   ④ 本机回环地址（Vite 开发调试）；
-    ///   ⑤ 开启局域网模式时的前端入口。
-    /// </summary>
     private bool IsAllowedOrigin(string normalized, Uri uri)
     {
         if (_allowedReturnOrigins.Contains(normalized, StringComparer.OrdinalIgnoreCase)) return true;
@@ -224,10 +179,8 @@ public partial class PayConfigService(
         return false;
     }
 
-    ///<summary>敏感项分层解析的公开入口（env＞secrets＞db），供各支付服务复用同一套优先级</summary>
     public string Secret(string key, string dbValue) => _secrets.Resolve(key, dbValue, out _);
 
-    ///<summary>读出全部支付配置</summary>
     public async Task<Dictionary<string, string>> GetRawAsync()
     {
         var rows = await _db.SystemConfigs.AsNoTracking().Where(c => c.ConfigKey.StartsWith(Prefix)).ToListAsync();
@@ -238,17 +191,14 @@ public partial class PayConfigService(
         return dict;
     }
 
-    ///<summary>判定当前生效的支付模式+组装出该模式的接入参数PayRuntime 已收窄为 internal</summary>
     internal async Task<PayRuntime> ResolveAsync()
     {
         var raw = await GetRawAsync();
 
         string Get(string key) => raw.GetValueOrDefault(key, "").Trim();
-        //敏感项：按分层优先级取值（env>secrets>db）
         string SecretOf(string key) => _secrets.Resolve(key, Get(key), out _);
         bool ProdSwitchOn() => Get(KeyProdEnabled) is "1" or "true" or "True";
 
-        //① 生产：开关打开+三件套齐全
         if (ProdSwitchOn())
         {
             var appId = Get(KeyProdAppId);
@@ -270,7 +220,6 @@ public partial class PayConfigService(
             }
         }
 
-        //② 沙箱：三件套齐全
         var sbAppId = Get(KeySandboxAppId);
         var sbPriv = SecretOf(KeySandboxPrivateKey);
         var sbPub = SecretOf(KeySandboxAlipayPublicKey);
@@ -289,11 +238,9 @@ public partial class PayConfigService(
             };
         }
 
-        //③ 模拟：无需任何凭证
         return new PayRuntime { Mode = ModeMock };
     }
 
-    ///<summary>解析某个密钥项的来源（env/secrets/db/none），只回来源不回值</summary>
     private async Task<Dictionary<string, string>> ResolveSecretSourcesAsync(IEnumerable<string> keys)
     {
         var raw = await GetRawAsync();
@@ -307,7 +254,6 @@ public partial class PayConfigService(
         return result;
     }
 
-    ///<summary>顾客端支付通道状态：不返回任何凭证，只告诉前端当前是真实收款还是模拟</summary>
     public async Task<PublicPaymentChannelsDto> GetPublicChannelsAsync()
     {
         var admin = await GetChannelsAsync();
@@ -330,7 +276,6 @@ public partial class PayConfigService(
         return new PublicPaymentChannelsDto { Items = items };
     }
 
-    ///<summary>三条支付通道的状态汇总</summary>
     public async Task<PaymentChannelsDto> GetChannelsAsync()
     {
         var raw = await GetRawAsync();
@@ -344,7 +289,6 @@ public partial class PayConfigService(
         return new PaymentChannelsDto { Items = [alipay, wechat, bank] };
     }
 
-    ///<summary>支付宝通道：模式直接取自运行时判定结果</summary>
     private static PaymentChannelDto BuildAlipayChannel(PayRuntime rt) => new()
     {
         Key = "alipay",
@@ -361,10 +305,8 @@ public partial class PayConfigService(
         }
     };
 
-    ///<summary>微信通道：五项必填（AppId+商户号+APIv3 密钥+证书序列号+商户私钥）</summary>
     private static PaymentChannelDto BuildWechatChannel(Func<string, string> get)
     {
-        //微信支付：WechatPayService 已实现 APIv3（H5 下单+查单+回调解密验签）
         string[] required = [KeyWechatAppId, KeyWechatMchId, KeyWechatApiV3Key, KeyWechatCertSerial, KeyWechatPrivateKey];
         var filled = required.Count(k => get(k).Length > 0);
         var on = get(KeyWechatEnabled) is "1" or "true" or "True";
@@ -385,10 +327,8 @@ public partial class PayConfigService(
         };
     }
 
-    ///<summary>银行卡通道：三项必填（商户号+收银网关+签名密钥）</summary>
     private static PaymentChannelDto BuildBankChannel(Func<string, string> get)
     {
-        //银行卡：BankPayService 已实现通用收银网关协议（签名跳转+回调验签）
         string[] required = [KeyBankMerchantNo, KeyBankGateway, KeyBankSignKey];
         var filled = required.Count(k => get(k).Length > 0);
         var on = get(KeyBankEnabled) is "1" or "true" or "True";
@@ -409,21 +349,18 @@ public partial class PayConfigService(
         };
     }
 
-    ///<summary>渠道状态词：开关+凭证两项判定</summary>
     private static string ChannelStatus(bool on, bool configured)
     {
         if (on && configured) return "已启用";
         return configured ? "已配置未启用" : "未配置";
     }
 
-    ///<summary>渠道详情文案：已启用/已配置未启用/凭证不全 三档</summary>
     private static string ChannelDetail(bool on, bool configured, string activeText, string readyText, string incompleteText)
     {
         if (on && configured) return activeText;
         return configured ? readyText : incompleteText;
     }
 
-    ///<summary>把一组支付凭证写入 system_config（键不存在则新建）</summary>
     private async Task SaveAsync(IEnumerable<(string Key, string Value, string Desc)> items)
     {
         var list = items.ToList();
@@ -445,7 +382,6 @@ public partial class PayConfigService(
         await _db.SaveChangesAsync();
     }
 
-    ///<summary>可查看明文的密钥字段</summary>
     public static readonly IReadOnlyDictionary<string, string> SecretFieldKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         ["prodPrivateKey"] = KeyProdPrivateKey,
@@ -459,10 +395,8 @@ public partial class PayConfigService(
         ["bankSignKey"] = KeyBankSignKey,
     };
 
-    ///<summary>密钥指纹：只返回 SHA-256 前 12 位与长度，管理端据此确认“值确实存在”，但无法还原明文</summary>
     public sealed record SecretFingerprint(string Field, string Fingerprint, int Length);
 
-    ///<summary>读取单个密钥项的指纹，绝不回传明文；不再提供任何“显示密钥”接口</summary>
     public async Task<SecretFingerprint?> GetSecretFingerprintAsync(string? field)
     {
         var name = (field ?? "").Trim();
@@ -475,7 +409,6 @@ public partial class PayConfigService(
         return new SecretFingerprint(name, fingerprint, value.Length);
     }
 
-    ///<summary>把已存的值脱敏后返回（私钥/公钥只留首尾几位），供管理员端表单回显</summary>
     private static string Mask(string? value, int head = 6, int tail = 6)
     {
         var v = (value ?? "").Trim();
@@ -484,7 +417,6 @@ public partial class PayConfigService(
         return v[..head] + new string('*', Math.Min(20, v.Length - head - tail)) + v[^tail..];
     }
 
-    ///<summary>组装管理员端「支付配置」回显视图（密钥脱敏+当前模式+模式原因）</summary>
     public async Task<PayConfigViewDto> GetViewAsync()
     {
         var raw = await GetRawAsync();
@@ -494,12 +426,10 @@ public partial class PayConfigService(
         var prodPub = Get(KeyProdAlipayPublicKey);
         var sbPriv = Get(KeySandboxPrivateKey);
         var sbPub = Get(KeySandboxAlipayPublicKey);
-        //微信/银行卡的密钥类字段同样脱敏（管理员可能已提前填入真实值）
         var wxV3Key = Get(KeyWechatApiV3Key);
         var wxPriv = Get(KeyWechatPrivateKey);
         var bankKey = Get(KeyBankSignKey);
 
-        //密钥来源：只回来源名（env/secrets/db/none），绝不回值
         var secretKeys = new[]
         {
             KeyProdPrivateKey,KeyProdAlipayPublicKey,
@@ -527,7 +457,6 @@ public partial class PayConfigService(
             SandboxPrivateKeySet = sbPriv.Length > 0,
             SandboxAlipayPublicKeySet = sbPub.Length > 0,
 
-            //微信支付（正式通道）
             WechatEnabled = Get(KeyWechatEnabled) is "1" or "true" or "True",
             WechatAppId = Get(KeyWechatAppId),
             WechatMchId = Get(KeyWechatMchId),
@@ -541,7 +470,6 @@ public partial class PayConfigService(
             WechatApiV3KeySet = wxV3Key.Length > 0,
             WechatPrivateKeySet = wxPriv.Length > 0,
 
-            //银行卡支付（正式通道）
             BankEnabled = Get(KeyBankEnabled) is "1" or "true" or "True",
             BankMerchantNo = Get(KeyBankMerchantNo),
             BankGateway = Get(KeyBankGateway),
@@ -556,7 +484,6 @@ public partial class PayConfigService(
 
             NotifyUrl = FallbackLocalUrl(Get(KeyNotifyUrl), "api/payment/alipay/notify"),
             ReturnUrl = FallbackLocalUrl(Get(KeyReturnUrl), "pay-result"),
-            //库里为空=当前显示的不是"已配置"，而是运行时推算出来的兜底值
             NotifyUrlAuto = Get(KeyNotifyUrl).Length == 0,
             ReturnUrlAuto = Get(KeyReturnUrl).Length == 0
         };
@@ -572,19 +499,16 @@ public partial class PayConfigService(
         return dto;
     }
 
-    ///<summary>保存管理员填写的支付凭证</summary>
     public async Task SaveViewAsync(SavePayConfigDto dto)
     {
         var raw = await GetRawAsync();
         string KeepIfEmpty(string? incoming, string key)
         {
-            //入参为 null 表示「不修改」，必须与空串同等对待：这里不能用 .Trim 直取
             var v = (incoming ?? "").Trim();
             if (v.Length == 0) return raw.GetValueOrDefault(key, "");
             return v == "CLEAR" ? "" : v;
         }
 
-        //开关同理：null=本次不涉及该渠道的启停（例如工作台的「账户绑定」弹窗只改账号标识）
         string KeepEnabled(bool? incoming, string key)
         {
             if (incoming is not bool b) return raw.GetValueOrDefault(key, "0");
@@ -606,7 +530,6 @@ public partial class PayConfigService(
             (KeySandboxAlipayPublicKey,KeepIfEmpty(dto.SandboxAlipayPublicKey,KeySandboxAlipayPublicKey),"支付-沙箱支付宝公钥"),
             (KeySandboxGateway,KeepIfEmpty(dto.SandboxGateway,KeySandboxGateway),"支付-沙箱网关"),
 
-            //微信支付
             (KeyWechatEnabled,KeepEnabled(dto.WechatEnabled,KeyWechatEnabled),"支付-启用微信支付"),
             (KeyWechatAppId,KeepIfEmpty(dto.WechatAppId,KeyWechatAppId),"支付-微信 AppId"),
             (KeyWechatMchId,KeepIfEmpty(dto.WechatMchId,KeyWechatMchId),"支付-微信商户号 MchId"),
@@ -616,12 +539,10 @@ public partial class PayConfigService(
             (KeyWechatNotifyUrl,KeepIfEmpty(dto.WechatNotifyUrl,KeyWechatNotifyUrl),"支付-微信异步回调地址"),
             (KeyWechatGateway,KeepIfEmpty(dto.WechatGateway,KeyWechatGateway),"支付-微信 APIv3 网关（留空用官方默认）"),
             (KeyWechatPlatformKey,KeepIfEmpty(dto.WechatPlatformKey,KeyWechatPlatformKey),"支付-微信支付公钥（回调验签用）"),
-            //支付方式不走 KeepIfEmpty 的「留空保持」语义
             (KeyWechatPayMode,string.IsNullOrWhiteSpace(dto.WechatPayMode)
                 ? raw.GetValueOrDefault(KeyWechatPayMode,WechatPayModeH5)
                 : NormalizeWechatPayMode(dto.WechatPayMode),"支付-微信支付方式（h5 跳转 / native 扫码）"),
 
-            //银行卡支付
             (KeyBankEnabled,KeepEnabled(dto.BankEnabled,KeyBankEnabled),"支付-启用银行卡支付"),
             (KeyBankMerchantNo,KeepIfEmpty(dto.BankMerchantNo,KeyBankMerchantNo),"支付-银行卡商户号"),
             (KeyBankGateway,KeepIfEmpty(dto.BankGateway,KeyBankGateway),"支付-银行卡网关"),
@@ -635,7 +556,6 @@ public partial class PayConfigService(
             (KeyReturnUrl,KeepIfEmpty(dto.ReturnUrl,KeyReturnUrl),"支付-同步跳转地址")
         };
 
-        //网关留空时补默认值
         foreach (var (key, value, _) in items.ToList())
         {
             if (key == KeyProdGateway && value.Length == 0) items[items.FindIndex(i => i.Key == key)] = (key, DefaultProdGateway, "支付-生产网关");
@@ -646,7 +566,6 @@ public partial class PayConfigService(
     }
 }
 
-///<summary>一次支付调用所需的运行参数，由 产出</summary>
 internal sealed class PayRuntime
 {
     public string Mode { get; init; } = PayConfigService.ModeMock;
@@ -658,12 +577,9 @@ internal sealed class PayRuntime
     public string NotifyUrl { get; init; } = string.Empty;
     public string ReturnUrl { get; init; } = string.Empty;
 
-    ///<summary>商户/应用对应的支付宝会员 ID（PID，16 位数字）</summary>
     public string Pid { get; init; } = string.Empty;
 
-    ///<summary>是否走真实支付宝（生产或沙箱）</summary>
     public bool IsReal => Mode != PayConfigService.ModeMock;
 
-    ///<summary>真实模式下凭证是否齐全（模拟模式恒 false，用于区分"为什么不是真实支付"）</summary>
     public bool CredentialsComplete => !string.IsNullOrWhiteSpace(AppId) && !string.IsNullOrWhiteSpace(PrivateKey) && !string.IsNullOrWhiteSpace(AlipayPublicKey);
 }

@@ -18,10 +18,8 @@ namespace ERental.Controllers;
     Justification = "员工登录与顾客登录共用 api/auth 前缀，前端登录页/注册页与需求 4.2 接口清单都按这个路径对接；拆成两个控制器必须改路由前缀，对外契约会断。")]
 public class AuthController(AuthService auth, SystemConfigService cfg, SliderCaptchaService sliderCaptcha, IWebHostEnvironment env, AppDbContext db, ImageStorage images) : ControllerBase
 {
-    ///<summary>用户类型默认值：门店员工（JWT 里没有 user_type 声明时按员工处理）</summary>
     private const string UserTypeStaff = "staff";
 
-    ///<summary>头像允许的扩展名（GIF 不做头像，避免动图在列表里乱跳）</summary>
     private static readonly string[] AvatarImageExt = [".jpg", ".jpeg", ".png", ".webp"];
 
     private readonly AuthService _auth = auth;
@@ -31,12 +29,10 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
     private readonly AppDbContext _db = db;
     private readonly ImageStorage _images = images;
 
-    ///<summary>登录页公开配置：站点名称、可用登录方式、主题选项</summary>
     [AllowAnonymous]
     [HttpGet("options")]
     public async Task<IActionResult> Options() => Ok(new ApiResponse<object> { Data = await _cfg.GetPublic() });
 
-    ///<summary>生成一张滑动拼图挑战：背景缺口图 + 拼图块，登录前必须完成并换取一次性票据</summary>
     [AllowAnonymous]
     [HttpGet("slider-captcha")]
     [EnableRateLimiting(RateLimitPolicies.Captcha)]
@@ -60,7 +56,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         });
     }
 
-    ///<summary>校验拼图偏移；通过后返回一次性登录票据，失败则该挑战作废</summary>
     [AllowAnonymous]
     [HttpPost("slider-captcha/verify")]
     [EnableRateLimiting(RateLimitPolicies.Captcha)]
@@ -77,10 +72,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         });
     }
 
-    ///<summary>
-    /// 仅供本机开发/端到端测试读取缺口位置；生产环境直接 404。
-    /// 上线时 ASPNETCORE_ENVIRONMENT=Production，这个路由不存在。
-    /// </summary>
     [AllowAnonymous]
     [HttpGet("slider-captcha/peek")]
     public IActionResult PeekSliderCaptcha([FromQuery] string id)
@@ -92,7 +83,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
             : Ok(new ApiResponse<object> { Data = new { offset } });
     }
 
-    ///<summary>令牌续期：access token 临近过期时用它换一对新令牌，用户无需重新输入密码</summary>
     [AllowAnonymous]
     [HttpPost("refresh")]
     [EnableRateLimiting(RateLimitPolicies.Auth)]
@@ -100,7 +90,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
     {
         try
         {
-            // 新客户端把续期令牌放在 HttpOnly Cookie；DTO 仅用于兼容旧版本/自动化测试。
             var refreshToken = dto?.RefreshToken;
             if (string.IsNullOrWhiteSpace(refreshToken))
                 refreshToken = Request.Cookies[AuthCookie.RefreshName];
@@ -113,20 +102,16 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         }
         catch (BusinessException ex)
         {
-            //只有「令牌无效/已下线」这类业务拒绝才回 401；
-            //数据库故障、配置错误等未预期异常交给全局中间件按 500 处理，
-            //不能被统一包装成「登录已失效」——那会让用户反复重新登录，掩盖真正的故障。
             AuthCookie.Clear(Response);
             return Unauthorized(new ApiResponse<object> { Code = 401, Message = ex.Message, Success = false });
         }
     }
 
-    [AllowAnonymous]   //登录接口：此时必然没有 JWT，必须显式声明匿名（详见 RequireAuthorizationFilter）
+    [AllowAnonymous]
     [HttpPost("staff-login")]
     [EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> StaffLogin([FromBody] StaffLoginDto dto)
     {
-        //真实客户端 IP：ForwardedHeaders 中间件已按「仅信任本机反代」还原 X-Forwarded-For
         var ip = ClientIp.Resolve(HttpContext);
         try
         {
@@ -164,7 +149,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>顾客登录后自助补全租车资料（身份证号/手机号/真实姓名）</summary>
     [HttpPost("customer-profile")]
     [Authorize(Policy = Policies.CustomerOnly)]
     public async Task<IActionResult> UpdateCustomerProfile([FromBody] CustomerProfileDto dto)
@@ -182,7 +166,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>员工自助改密：临时密码首次登录必须走这里；改密后吊销全部会话并重新登录</summary>
     [HttpPost("staff-change-password")]
     [Authorize(Policy = Policies.AnyAuthenticated)]
     [EnableRateLimiting(RateLimitPolicies.Auth)]
@@ -199,7 +182,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>顾客自助修改登录密码：需提供原密码验证身份，新密码走复杂度校验（与注册同规则）</summary>
     [HttpPost("customer-change-password")]
     [Authorize(Policy = Policies.CustomerOnly)]
     [EnableRateLimiting(RateLimitPolicies.Auth)]
@@ -214,7 +196,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>退出登录：把当前会话从单点登录登记表中撤销（同一账号不允许同时登录）</summary>
     [HttpPost("logout")]
     [Authorize(Policy = Policies.AnyAuthenticated)]
     public async Task<IActionResult> Logout()
@@ -226,7 +207,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         return Ok(new ApiResponse<object> { Message = "已退出登录" });
     }
 
-    ///<summary>用户自主注销账号：登录用户注销自己（需二次输入密码）</summary>
     [HttpPost("deactivate")]
     [Authorize(Policy = Policies.AdminOrCustomer)]
     public async Task<IActionResult> DeactivateAccount([FromBody] DeactivateAccountDto dto)
@@ -241,24 +221,19 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>上传个人头像</summary>
     [HttpPost("avatar")]
     [Authorize(Policy = Policies.AnyAuthenticated)]
-    // 头像允许 10MB，信封留 2MB 余量；在模型绑定前就拒绝超大请求，避免整段 multipart 读进内存
     [RequestSizeLimit(12 * 1024 * 1024)]
     [RequestFormLimits(MultipartBodyLengthLimit = 12 * 1024 * 1024)]
     public async Task<IActionResult> UploadAvatar(IFormFile file)
     {
         if (file.Length == 0) return BadRequest(new ApiResponse<object> { Code = 400, Message = "请选择图片文件", Success = false });
 
-        // 头像不压缩、不再编码：直接把用户上传的原文件落盘。
-        // 因此上限放宽到 10MB，避免用户为了绕过 2MB 限制先去压图，反而把画质弄丢。
         const long maxAvatarBytes = 10 * 1024 * 1024;
         if (file.Length > maxAvatarBytes) return BadRequest(new ApiResponse<object> { Code = 400, Message = "头像不能超过 10MB；系统不压缩原图，请直接上传原文件", Success = false });
 
         try
         {
-            //头像白名单比通用图片更窄（不含 gif）：这里先单独校验，再交给 ImageStorage 落盘
             await ImageStorage.ValidateImageAsync(file, AvatarImageExt);
         }
         catch (BusinessException ex)
@@ -267,7 +242,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         }
 
         var userId = int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
-        //按身份分前缀：员工与顾客 ID 序列互不相干，前缀只用于文件可读性，真正的归属仍由数据库 avatar_url 决定
         var userType = User.FindFirst("user_type")?.Value ?? UserTypeStaff;
         var isCustomer = userType == "customer";
         var prefix = isCustomer ? "cust" : UserTypeStaff;
@@ -275,7 +249,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         string url;
         try
         {
-            //统一走 ImageStorage：/uploads/avatars/yyyy-MM/，保留原始扩展名，文件名不再依赖用户 ID
             url = await _images.SaveAsync(file, "avatars", prefix, maxAvatarBytes);
         }
         catch (BusinessException ex)
@@ -304,12 +277,10 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         }
         catch
         {
-            //数据库写入失败时把刚落的文件删掉，避免产生无主图片
             _images.Delete(url);
             throw;
         }
 
-        //保存成功后再删旧图；旧版按「前缀_ID.扩展名」命名的文件也在这里一并清掉
         if (!string.Equals(oldUrl, url, StringComparison.OrdinalIgnoreCase)) _images.Delete(oldUrl);
         foreach (var oldExt in AvatarImageExt)
             _images.Delete($"/uploads/avatars/{prefix}_{userId}{oldExt}");
@@ -317,11 +288,6 @@ public class AuthController(AuthService auth, SystemConfigService cfg, SliderCap
         return Ok(new ApiResponse<object> { Data = new { url }, Message = "头像已更新（原图未压缩）" });
     }
 
-    ///<summary>
-    /// 登录/续期成功后统一写两个 HttpOnly Cookie：
-    /// access 供 &lt;img src&gt; 等 GET 资源使用，refresh 只发往 /api/auth。
-    /// JSON 里仍返回 access token（前端放内存），不返回 refresh token（DTO 已 JsonIgnore）。
-    /// </summary>
     private void WriteAuthCookies(LoginResponseDto data)
     {
         if (!string.IsNullOrWhiteSpace(data.Token))

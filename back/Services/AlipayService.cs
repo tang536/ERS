@@ -10,8 +10,7 @@ using Microsoft.Extensions.Options;
 
 namespace ERental.Services;
 
-///<summary>支付宝收单服务：下单（生成收银台跳转链接）、异步回调验签与入账、订单状态查询</summary>
-public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions<AlipayOptions> opt, MemberService member, MessageService messages, PayNotifyDeduplicator dedup, ILogger<AlipayService> logger, IHttpClientFactory httpFactory, IConfiguration configuration)   //NOSONAR 依赖由 DI 容器逐个注入，合并参数会改变公共构造函数签名并影响所有调用方，故保留 9 个
+public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions<AlipayOptions> opt, MemberService member, MessageService messages, PayNotifyDeduplicator dedup, ILogger<AlipayService> logger, IHttpClientFactory httpFactory, IConfiguration configuration)
 {
     private readonly AppDbContext _db = db;
     private readonly PayConfigService _payConfig = payConfig;
@@ -22,10 +21,8 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
     private readonly IHttpClientFactory _httpFactory = httpFactory;
     private readonly IConfiguration _configuration = configuration;
 
-    ///<summary>兼容旧调用方的配置视图（NowPay 时代遗留），仅用于读取 SignType 等静态项</summary>
     private AlipayOptions Options => opt.Value;
 
-    //支付宝协议参数名与固定值：同一套键在「下单/查单/退款/自检」四处请求与回调解析中复用
     private const string AlipayParamOutTradeNo = "out_trade_no";
     private const string AlipayParamTotalAmount = "total_amount";
     private const string AlipayParamAppId = "app_id";
@@ -42,15 +39,12 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
     private const string AlipayFormatJson = "JSON";
     private const string AlipayVersionV1 = "1.0";
 
-    ///<summary>支付宝 timestamp 参数要求的格式（本地时间，与网关约定一致）</summary>
     private const string DateFormatMinute = "yyyy-MM-dd HH:mm:ss";
 
-    ///<summary>创建支付：为指定订单生成支付宝「电脑网站支付」跳转链接付款完成后的同步回跳地址</summary>
     public async Task<string> CreatePagePayAsync(string orderNo, string subject, decimal amount, string? returnUrl = null, string? notifyUrl = null)
     {
         var rt = await _payConfig.ResolveAsync();
 
-        //凭证不全（或管理员未启用生产）→ 走内置模拟收银台，保证链路可演示
         if (!rt.IsReal || !rt.CredentialsComplete)
         {
             _logger.LogWarning("当前支付模式为「{Mode}」，订单 {OrderNo} 使用内置模拟收银台", rt.Mode, orderNo);
@@ -65,7 +59,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             ["product_code"] = "FAST_INSTANT_TRADE_PAY"
         };
 
-        //公共参数+业务参数
         var parameters = new Dictionary<string, string?>
         {
             [AlipayParamAppId] = rt.AppId,
@@ -89,40 +82,30 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         return url;
     }
 
-    ///<summary>处理真实支付宝异步通知</summary>
     public async Task<string> HandleNotifyAsync(IDictionary<string, string> form)
     {
         var rt = await _payConfig.ResolveAsync();
 
-        //① 验签：不通过一律拒绝
         var sign = form.TryGetValue("sign", out var s) ? s : "";
-        //回调验签口径与请求签名不同：sign 与 sign_type 都不参与待签串
         var signContent = AlipaySigner.BuildSignContentForVerify(
             form.ToDictionary(kv => kv.Key, kv => (string?)kv.Value));
 
-        //没有公钥就无法验签
         if (string.IsNullOrWhiteSpace(rt.AlipayPublicKey))
         {
             _logger.LogWarning("当前模式「{Mode}」未配置支付宝公钥，无法验签，已拒绝回调（模拟支付请走 /api/payment/mock/notify）", rt.Mode);
             return "failure";
         }
 
-        //验签用当前生效模式的支付宝公钥
         if (!AlipaySigner.Verify(signContent, sign, rt.AlipayPublicKey))
         {
-            //绝不把回调表单整体打进日志：里面有 sign（可用于重放）以及可能夹带的敏感字段
             form.TryGetValue(AlipayParamOutTradeNo, out var badOrderNo);
             _logger.LogWarning("支付宝回调验签失败（模式 {Mode}，订单 {OrderNo}，回调参数键：{Keys}）", rt.Mode, badOrderNo ?? "(无)", string.Join(",", form.Keys.OrderBy(k => k, StringComparer.Ordinal)));
             return "failure";
         }
 
-        //①.5 回调身份校验：验签只证明“报文由支付宝私钥签过”，还必须确认这笔通知属于当前应用/商户。
-        //否则攻击者用一个合法应用的回调报文重放到另一个应用，仍可能命中同名 out_trade_no。
         if (!ValidateCallbackIdentity(form, rt))
             return "failure";
 
-        //② 重放防护：验签通过后，5 分钟窗口内「完全相同的报文」只放行一次。
-        //   登记落在 pay_notify_log 唯一键上，多实例共享同一份判定（旧实现只在进程内有效）。
         form.TryGetValue("notify_id", out var notifyId);
         form.TryGetValue(AlipayParamOutTradeNo, out var outTradeNo);
         form.TryGetValue(AlipayParamTradeStatus, out var tradeStatus);
@@ -132,18 +115,13 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         if (!await _dedup.TryRegisterAsync("alipay", outTradeNo, replayKey))
         {
             _logger.LogInformation("支付宝回调重复投递已忽略（订单 {OrderNo}）", outTradeNo ?? "(无)");
-            return "success";//幂等确认：告诉支付宝已收到，停止重推
+            return "success";
         }
 
         var (ok, _) = await ApplyTradeResultAsync(form, "支付宝");
         return ok ? "success" : "failure";
     }
 
-    ///<summary>
-    /// 校验回调是否属于当前生效的应用/商户。
-    /// app_id 必须与当前运行时一致；配置了 pid 时 seller_id 也必须一致。
-    /// 任何一个不匹配都直接拒绝，且只记录订单号与不匹配字段，不打印商户凭证。
-    /// </summary>
     private bool ValidateCallbackIdentity(IDictionary<string, string> form, PayRuntime rt)
     {
         form.TryGetValue("app_id", out var callbackAppId);
@@ -170,7 +148,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         return true;
     }
 
-    ///<summary>内置模拟收银台地址：带服务端签名，通知端核对订单号、金额与支付方式</summary>
     public string BuildMockUrl(string orderNo, decimal amount, string subject, string payType = "支付宝")
     {
         var token = MockPayToken.Sign(_configuration, orderNo, amount, payType);
@@ -179,13 +156,11 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
                $"&token={Uri.EscapeDataString(token)}";
     }
 
-    ///<summary>处理内置模拟收银台（/mock-pay）的支付通知模拟通知表单请求是否来自本机（loopback）</summary>
     public async Task<MockNotifyResult> HandleMockNotifyAsync(IDictionary<string, string> form, bool isLoopback = false)
     {
         var rt = await _payConfig.ResolveAsync();
         form.TryGetValue(AlipayParamOutTradeNo, out var mockOrderNo);
 
-        //① 服务端开关：默认关闭
         var allowRaw = _configuration["Pay:AllowMockNotify"];
         var allowMock = allowRaw is "1" or "true" or "True" or "TRUE";
         if (!allowMock)
@@ -194,29 +169,24 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             return MockNotifyResult.Fail("服务端未开启模拟支付通知（Pay:AllowMockNotify），已拒绝。");
         }
 
-        //② 仅允许本机（loopback）来源
         if (!isLoopback)
         {
             _logger.LogWarning("模拟支付通知来源非本机，已拒绝（订单 {OrderNo}）", mockOrderNo ?? "(无)");
             return MockNotifyResult.Fail("模拟支付通知仅允许本机访问，已拒绝。");
         }
 
-        //③ 生产模式一律拒绝：模拟通知既无签名也无真实资金流
         if (rt.Mode == PayConfigService.ModeProd)
         {
             _logger.LogWarning("生产模式下收到模拟支付通知，已拒绝（订单 {OrderNo}）", mockOrderNo ?? "(无)");
             return MockNotifyResult.Fail("当前为生产模式，不接受模拟支付通知。请改用真实通道支付，或在「支付配置 → 生产环境」关闭生产开关后重试。");
         }
 
-        //④ 显式标记
         form.TryGetValue("trade_type", out var tradeType);
         if (!string.Equals(tradeType, "MOCK", StringComparison.OrdinalIgnoreCase)) return MockNotifyResult.Fail("模拟通知缺少 trade_type=MOCK 标记，已拒绝。");
 
-        //⑤ 支付方式白名单
         var payType = form.TryGetValue("_mock_pay_type", out var t) && !string.IsNullOrWhiteSpace(t) ? t.Trim() : "支付宝";
         if (payType is not ("支付宝" or "微信" or "微信支付" or "银行卡")) return MockNotifyResult.Fail($"不支持的模拟支付方式「{payType}」。");
 
-        //⑥ 服务端一次性签名：反向代理后所有请求都像来自 127.0.0.1，来源 IP 不能再作为信任依据
         form.TryGetValue("mock_token", out var mockToken);
         form.TryGetValue(AlipayParamTotalAmount, out var mockAmountText);
         if (!decimal.TryParse(mockAmountText, NumberStyles.Number, CultureInfo.InvariantCulture, out var mockAmount)
@@ -230,7 +200,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         return ok ? MockNotifyResult.Ok(msg) : MockNotifyResult.Fail(msg);
     }
 
-    ///<summary>通知入账的唯一实现：支付宝回调、模拟通知、微信回调、银行卡回调共用</summary>
     public async Task<(bool Ok, string Message)> ApplyTradeResultAsync(IDictionary<string, string> form, string payType)
     {
         form.TryGetValue(AlipayParamOutTradeNo, out var outTradeNo);
@@ -245,38 +214,28 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             return (false, "支付通知缺少订单号（out_trade_no）。");
         }
 
-        //① 只有 TRADE_SUCCESS/TRADE_FINISHED 才算付款成功
         if (tradeStatus is not ("TRADE_SUCCESS" or "TRADE_FINISHED"))
         {
             _logger.LogInformation("订单 {OrderNo} 收到非成功状态通知：{Status}", outTradeNo, tradeStatus);
             return (true, "该通知为「" + tradeStatus + "」，非付款成功状态，已忽略。");
         }
 
-        //会员购买（HY 开头交易号）没有租赁订单，直接进会员入账分支
         if (outTradeNo.StartsWith("HY"))
         {
-            //与订单/补缴入账同一严格解析口径
             var memberPaid = PayNotifyDeduplicator.TryParseAmount(totalAmount, out var pa) ? pa : 0m;
             var (mOk, mMsg, _, _) = await _member.ApplyPaidPurchaseAsync(outTradeNo, tradeNo, payType, memberPaid);
             _logger.LogInformation("会员购买 {TradeNo} 入账：{Result}（{Message}）", outTradeNo, mOk ? "成功" : "拒绝", mMsg);
             return (mOk, mMsg);
         }
 
-        //线上补缴单（SP- 开头交易号）：同一租赁订单上的第二条支付记录（biz_type='supplement'）
         if (outTradeNo.StartsWith("SP-"))
         {
             return await ApplySupplementPaidAsync(outTradeNo, tradeNo, totalAmount, payType);
         }
 
-        //租赁订单入账：整段放进「订单行锁+事务」里
         return await DbConcurrency.RunAsync(() => ApplyOrderPaidAsync(outTradeNo, tradeNo, totalAmount, payType), _logger, "支付通知入账", reset: () => _db.ChangeTracker.Clear());
     }
 
-    /// <summary>
-    /// 已取消订单收到支付成功通知时，给管理员/财务写一条「待人工退款」站内待办。
-    /// 不自动调用退款接口：取消原因、是否部分使用、退款金额需要财务核实，
-    /// 自动扣款/退款属于不可逆外部动作，必须由人确认。
-    /// </summary>
     private async Task NotifyCancelledPaidAsync(RentalOrder order, string tradeNo, string payType)
     {
         try
@@ -305,12 +264,10 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
         catch (Exception ex)
         {
-            // 通知失败不能反向影响回调确认：日志保留订单号和异常类型，金额已在业务表中。
             _logger.LogWarning(ex, "已取消订单 {OrderNo} 的退款待办通知写入失败（{ExType}）", order.OrderNo, ex.GetType().Name);
         }
     }
 
-    ///<summary>租赁订单入账本体（必须在订单行锁的保护下执行）</summary>
     private async Task<(bool Ok, string Message)> ApplyOrderPaidAsync(string outTradeNo, string tradeNo, string totalAmount, string payType)
     {
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
@@ -318,17 +275,14 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         {
             await DbRowLock.PrepareAsync(_db);
 
-            //锁内重读订单：从这一行往下，状态判定与写入之间不会再有别人插队
             var order = await DbRowLock.LockOrderByNoAsync(_db, outTradeNo);
             if (order == null)
             {
                 _logger.LogWarning("支付通知的订单号 {OrderNo} 在系统中不存在", outTradeNo);
                 await tx.RollbackAsync();
-                //让它重推，给「订单先入库、通知先到」的极端时序留余量
                 return (false, "订单 " + outTradeNo + " 不存在，请确认订单号后重试。");
             }
 
-            //② 幂等：已支付过的订单直接确认，不重复入账
             if (order.OrderStatus is "已支付" or "租赁中")
             {
                 _logger.LogInformation("订单 {OrderNo} 已是 {Status}，重复通知忽略", outTradeNo, order.OrderStatus);
@@ -339,8 +293,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             {
                 _logger.LogWarning("订单 {OrderNo} 已取消，仍收到支付通知，需人工退款。交易号 {TradeNo}", outTradeNo, tradeNo);
                 await tx.CommitAsync();
-                // 支付宝收到 success 后不会重推，必须把「钱已到账但订单已取消」变成
-                // 财务待办，而不是只留一条日志等人工发现。
                 await NotifyCancelledPaidAsync(order, tradeNo, payType);
                 return (true, "订单已取消，该笔收款需人工退款处理。");
             }
@@ -351,7 +303,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
                 return (false, "订单当前状态为「" + order.OrderStatus + "」，不可支付。");
             }
 
-            //③ 金额核对
             var expect = order.TotalRent + order.Deposit;
             if (!PayNotifyDeduplicator.TryParseAmount(totalAmount, out var paid))
             {
@@ -366,7 +317,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
                 return (false, $"支付金额不符：通知 ¥{paid:0.00}，订单应付 ¥{expect:0.00}。");
             }
 
-            //④ 入账：把订单置为已支付，写支付记录
             order.ChangeStatus("已支付");
 
             var record = await _db.PaymentRecords.Where(p => p.OrderId == order.OrderId && p.PayStatus != "已支付").OrderByDescending(p => p.PayId).FirstOrDefaultAsync();
@@ -388,17 +338,14 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             _logger.LogInformation("订单 {OrderNo} 支付成功入账（{PayType}），交易号 {TradeNo}", outTradeNo, payType, tradeNo);
             return (true, $"支付成功，订单 {outTradeNo} 已置为已支付。");
         }
-        catch (Exception ex)   //NOSONAR 已记完整堆栈并原样重抛：上层要按异常类型（DbUpdateException/死锁）分类返回 4xx 或 5xx，包装成新异常会丢掉这个分类能力
+        catch (Exception ex)
         {
             await tx.RollbackAsync();
-            //入账失败必须留下可定位的堆栈
             _logger.LogError(ex, "订单 {OrderNo} 支付入账失败", outTradeNo);
-            //保留原始异常类型向上抛：上层 ErrorText 需要按 DbUpdateException/死锁等类型决定是否翻译成 4xx
-            throw;//NOSONAR 已记录完整堆栈，且必须保留原始异常类型供上层分类处理，不能包装或吞掉
+            throw;
         }
     }
 
-    ///<summary>线上补缴单入账</summary>
     private async Task<(bool Ok, string Message)> ApplySupplementPaidAsync(string outTradeNo, string tradeNo, string totalAmount, string payType)
     {
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
@@ -406,7 +353,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         {
             await DbRowLock.PrepareAsync(_db);
 
-            //先按 out_trade_no 找到待支付的补缴记录（无锁读），拿到 payId 后再锁这一行
             var pending = await _db.PaymentRecords.FirstOrDefaultAsync(p => p.OutTradeNo == outTradeNo && p.BizType == "supplement" && p.PayStatus == "待支付");
             if (pending == null)
             {
@@ -421,7 +367,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
                 return (true, "补缴单已处理，忽略重复通知。");
             }
 
-            //金额核对：先严格解析，空串/非法值一律拒绝，再按补缴单应收金额 p.PayAmount 核对
             if (!PayNotifyDeduplicator.TryParseAmount(totalAmount, out var paid))
             {
                 _logger.LogWarning("补缴单 {OutTradeNo} 支付通知缺少合法金额（total_amount={Amount}），拒绝入账", outTradeNo, totalAmount);
@@ -439,7 +384,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             await _db.SaveChangesAsync();
             await tx.CommitAsync();
 
-            //入账成功后通知顾客补缴成功（与退款/补缴通知共用顾客消息通道）
             var orderNo = await _db.RentalOrders.Where(o => o.OrderId == p.OrderId).Select(o => o.OrderNo).FirstOrDefaultAsync() ?? "";
             var cust = await _db.RentalOrders.Where(o => o.OrderId == p.OrderId).Select(o => o.CustomerId).FirstOrDefaultAsync();
             if (cust > 0) await _messages.SendAsync(
@@ -458,7 +402,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
     }
 
-    ///<summary>支付宝接线自检：不依赖订单，直接向当前模式对应的网关发一次最小请求，判断配置是否可用</summary>
     public async Task<AlipaySelfCheckDto> SelfCheckAsync()
     {
         var rt = await _payConfig.ResolveAsync();
@@ -483,7 +426,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             return dto;
         }
 
-        //无论公私钥是否配对，先把本地私钥对应的「应用公钥」算出来，方便管理员核对
         try
         {
             dto.ExpectedAppPublicKey = AlipaySigner.DeriveApplicationPublicKey(rt.PrivateKey);
@@ -492,16 +434,13 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
         catch (Exception ex)
         {
-            //只回异常类型名，不回 Message
             dto.AppPublicKeyError = $"私钥解析失败（{ex.GetType().Name}），请检查是否为完整的 PKCS#8 / PKCS#1 私钥";
-            //模式判定只看"三个字段非空"
             dto.Configured = false;
             _logger.LogWarning(ex, "自检：由私钥推导应用公钥失败（{ExType}）", ex.GetType().Name);
         }
 
         try
         {
-            //用一个必然不存在的订单号：只要签名通过，网关会回「交易不存在」，这恰恰证明「签名被接受」
             var parameters = BuildCommonParameters(rt, "alipay.trade.query",
                 ToJson(new Dictionary<string, string?> { [AlipayParamOutTradeNo] = "__SELFCHECK__" }));
             parameters["sign"] = AlipaySigner.Sign(AlipaySigner.BuildSignContent(parameters), rt.PrivateKey);
@@ -510,7 +449,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             http.Timeout = TimeSpan.FromSeconds(15);
             var resp = await http.PostAsync(rt.Gateway.TrimEnd('?') + "?charset=utf-8", new FormUrlEncodedContent(parameters.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value!)));
             var body = await ReadBodyAsync(resp);
-            //先脱敏（清掉私钥/公钥字面值）再截断
             dto.RawResponse = SecretMasker.Truncate(SecretMasker.Scrub(body, rt.PrivateKey, rt.AlipayPublicKey), 800);
 
             if (body.Contains("isv.invalid-signature"))
@@ -525,7 +463,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             }
             else if (body.Contains("TRADE_NOT_EXIST") || body.Contains("40004") || body.Contains("\"code\":\"40002\""))
             {
-                //40002 也可能含 ACQ.TRADE_NOT_EXIST 之类
                 dto.SignatureAccepted = true;
                 dto.Message = "签名已被沙箱接受，配置正确（返回的业务错误属正常，因为订单号是探测用的假号）";
             }
@@ -538,7 +475,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
         catch (Exception ex)
         {
-            //异常对象只进服务端日志（保留堆栈）
             _logger.LogWarning(ex, "自检请求异常：{ExType} {Message}", ex.GetType().Name,
                 SecretMasker.Scrub(ex.Message, rt.PrivateKey, rt.AlipayPublicKey));
             dto.Message = ex is TaskCanceledException or OperationCanceledException ? "自检请求超时：网关在 15 秒内未响应，请检查网络或网关地址" : $"自检请求异常（{ex.GetType().Name}），请检查网络与网关地址是否正确";
@@ -546,15 +482,13 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
     }
 
-    ///<summary>主动查询支付宝交易状态（前端轮询+回跳兜底）</summary>
     public async Task QueryTradeStatusAsync(string orderNo)
     {
-        //orderNo 有两种形态：租赁订单号（首付款）或补缴单 out_trade_no（SP- 前缀）
         var exists = orderNo.StartsWith("SP-") ? await _db.PaymentRecords.AnyAsync(p => p.OutTradeNo == orderNo) : await _db.RentalOrders.AnyAsync(o => o.OrderNo == orderNo);
         if (!exists) return;
 
         var rt = await _payConfig.ResolveAsync();
-        if (!rt.IsReal || !rt.CredentialsComplete) return;//模拟模式：本地状态即真相
+        if (!rt.IsReal || !rt.CredentialsComplete) return;
 
         string code, tradeStatus, tradeNo, totalAmount;
         try
@@ -563,22 +497,19 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
         catch (Exception ex)
         {
-            //异常对象只进服务端日志
             _logger.LogWarning(ex, "查询支付宝订单 {OrderNo} 状态失败（{ExType}），回退本地状态", orderNo, ex.GetType().Name);
-            return;//查询失败不影响本地状态，兜底
+            return;
         }
 
         if (code != "10000")
         {
             if (code == "40004") return;
-            //40002+isv.invalid-signature=密钥不配对
             _logger.LogWarning("查询订单 {OrderNo} 未成功：code={Code}（40004=交易不存在，40002=验签失败/参数错误）", orderNo, code);
             return;
         }
 
         if (tradeStatus is "TRADE_SUCCESS" or "TRADE_FINISHED")
         {
-            //查单确认已付款
             var (ok, msg) = await ApplyTradeResultAsync(new Dictionary<string, string>
             {
                 [AlipayParamOutTradeNo] = orderNo,
@@ -590,7 +521,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
     }
 
-    ///<summary>会员购买（HY 开头交易号）的状态查询：不经过租赁订单表，直接向网关查单</summary>
     public async Task<(string Code, string TradeStatus, string TradeNo, string TotalAmount)> QueryTradeRawAsync(string outTradeNo)
     {
         var rt = await _payConfig.ResolveAsync();
@@ -598,10 +528,8 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         return await QueryAlipayAsync(outTradeNo, rt);
     }
 
-    ///<summary>支付宝原路退款</summary>
     public async Task<(bool Ok, string Message)> RefundAsync(string outTradeNo, string? tradeNo, string outRequestNo, decimal amount, string? reason = null)
     {
-        //退款定位：out_trade_no（商户订单号）与 trade_no（支付宝交易号）二选一
         if (string.IsNullOrWhiteSpace(outTradeNo) && string.IsNullOrWhiteSpace(tradeNo)) return (false, "缺少支付宝订单号/交易号，无法原路退款；请在支付宝商户后台按订单号手工退款。");
         if (amount <= 0) return (false, "退款金额必须大于 0。");
 
@@ -632,13 +560,11 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         }
         catch (Exception ex)
         {
-            //异常对象只进服务端日志
             _logger.LogWarning(ex, "支付宝退款请求异常：交易号 {TradeNo}，{ExType}", outTradeNo, ex.GetType().Name);
             return (false, ex is TaskCanceledException or OperationCanceledException ? "支付宝退款请求超时，结果未知；请先在商户后台核实，切勿直接重复提交。" : $"支付宝退款请求异常（{ex.GetType().Name}），结果未知；请先核实再重试。");
         }
     }
 
-    ///<summary>解析 alipay.trade.refund 响应（退款结果判定逻辑集中在此，保持与主流程等价）</summary>
     private (bool Ok, string Message) ParseRefundResponse(string body, string outTradeNo, string outRequestNo, decimal amount)
     {
         using var doc = System.Text.Json.JsonDocument.Parse(body);
@@ -656,14 +582,12 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
             return (true, $"支付宝已受理退款 ¥{amount:0.00}（请求号 {outRequestNo}）。");
         }
 
-        //失败文案要用支付宝给的 msg/sub_msg（如「交易不存在」「退款金额大于可退金额」）
         var raw = $"{Get("msg")} {Get("sub_msg")}".Trim();
         var detail = string.IsNullOrWhiteSpace(raw) ? $"code={code}" : SecretMasker.Truncate(raw, 200);
         _logger.LogWarning("支付宝退款未成功：交易号 {TradeNo}，code={Code}，原因 {Detail}", outTradeNo, code, detail);
         return (false, $"支付宝退款未成功：{detail}");
     }
 
-    ///<summary>构造支付宝公共请求参数（app_id/method/format/charset/sign_type/timestamp/version/biz_content）</summary>
     private Dictionary<string, string?> BuildCommonParameters(PayRuntime rt, string method, string bizContent) => new()
     {
         [AlipayParamAppId] = rt.AppId,
@@ -671,13 +595,11 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         [AlipayParamFormat] = AlipayFormatJson,
         [AlipayParamCharset] = AlipayCharsetUtf8,
         [AlipayParamSignType] = Options.SignType,
-        //支付宝要求 timestamp 用本地时间 yyyy-MM-dd HH:mm:ss
         [AlipayParamTimestamp] = AppClock.Now.ToString(DateFormatMinute),
         [AlipayParamVersion] = AlipayVersionV1,
         [AlipayParamBizContent] = bizContent
     };
 
-    ///<summary>向支付宝网关发起 alipay</summary>
     private async Task<(string Code, string TradeStatus, string TradeNo, string TotalAmount)> QueryAlipayAsync(string outTradeNo, PayRuntime rt)
     {
         var bizContent = ToJson(new Dictionary<string, string?> { [AlipayParamOutTradeNo] = outTradeNo });
@@ -686,12 +608,10 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
 
         var http = _httpFactory.CreateClient();
         http.Timeout = TimeSpan.FromSeconds(10);
-        //charset 必须作为 URL 查询串参数（支付宝网关要求）
         var resp = await http.PostAsync(rt.Gateway.TrimEnd('?') + "?charset=utf-8", new FormUrlEncodedContent(parameters.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value!)));
         resp.EnsureSuccessStatusCode();
         var body = await ReadBodyAsync(resp);
 
-        //解析响应
         using var doc = System.Text.Json.JsonDocument.Parse(body);
         if (!doc.RootElement.TryGetProperty("alipay_trade_query_response", out var respEl))
         {
@@ -702,10 +622,8 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         return (Get("code"), Get(AlipayParamTradeStatus), Get(AlipayParamTradeNo), Get(AlipayParamTotalAmount));
     }
 
-    ///<summary>构造查询串（值做 URL 编码，签名已完成）</summary>
     private static string BuildQueryString(IDictionary<string, string?> parameters) => string.Join("&", parameters.Where(kv => kv.Value != null).Select(kv => $"{kv.Key}={Uri.EscapeDataString(kv.Value!)}"));
 
-    ///<summary>极简 JSON 构造</summary>
     private static string ToJson(IDictionary<string, string?> dict)
     {
         var sb = new StringBuilder("{");
@@ -722,7 +640,6 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
 
     private static string Escape(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
-    ///<summary>读取支付宝网关响应体</summary>
     private static async Task<string> ReadBodyAsync(HttpResponseMessage resp)
     {
         var bytes = await resp.Content.ReadAsByteArrayAsync();
@@ -730,7 +647,7 @@ public class AlipayService(AppDbContext db, PayConfigService payConfig, IOptions
         if (!string.IsNullOrEmpty(charset))
         {
             try { return Encoding.GetEncoding(charset).GetString(bytes); }
-            catch {/* 编码名不被支持，落到下面的兜底 */}
+            catch {}
         }
         try { return Encoding.GetEncoding("GBK").GetString(bytes); }
         catch { return Encoding.UTF8.GetString(bytes); }

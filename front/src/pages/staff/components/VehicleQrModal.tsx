@@ -9,15 +9,6 @@ interface VehicleQrModalProps {
   onClose: () => void
 }
 
-/**
- * 车辆专属二维码弹窗（用况4 步骤3：档案存档后生成车辆专属二维码）。
- *
- * 二维码内容是后端 vehicle.qr_code 里存的值（`ERENTAL:VEHICLE:车辆编号`），
- * 前端只负责渲染成图，不做内容拼装——保证「打印出来的码」与「库里存的码」永远一致。
- *
- * 打印复用与订单小票相同的一套机制：portal 到 body 直下 + .qr-overlay，
- * 由 index.css 的 @media print 规则把应用骨架 #root display:none，只出这张码（单页）。
- */
 export default function VehicleQrModal({ vehicle, onClose }: VehicleQrModalProps) {
   const { toast } = useUI()
   const [svg, setSvg] = useState('')
@@ -49,7 +40,7 @@ export default function VehicleQrModal({ vehicle, onClose }: VehicleQrModalProps
         </div>
 
         <div className="modal-body">
-          {/* 这张卡片就是打印出来的样子：只有标题、码、车辆信息与说明 */}
+          {}
           <div className="qr-sheet">
             <div className="qr-sheet-title">电动车出租 · 车辆档案码</div>
             <div className="qr-sheet-code" dangerouslySetInnerHTML={{ __html: svg }} />

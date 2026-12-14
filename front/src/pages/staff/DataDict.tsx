@@ -6,7 +6,6 @@ import Icon from '@/components/Icon'
 interface DictItem { id: number; key: string; value: string; desc?: string }
 interface DictGroup { group: string; groupName: string; items: DictItem[] }
 
-/** 新增字典项时按当前分组给示例，避免「车辆品牌」下提示「电池故障」这种错位 */
 const DICT_NAME_PLACEHOLDER: Record<string, string> = {
   车辆品牌: '如：雅迪',
   车型: '如：Q70',
@@ -16,13 +15,6 @@ const DICT_NAME_PLACEHOLDER: Record<string, string> = {
   会员等级: '如：铂金会员',
 }
 
-/**
- * 数据字典管理（需求 4.2.1）
- * 管理员可对系统内的枚举数据（车辆品牌、车型、颜色、故障类型、费用类型、会员等级）
- * 做新增 / 编辑 / 删除 / 排序查看。
- * 为保持与《唐荣强.docx》图4-1~图4-17 的 17 张表一致，字典不单独建表，
- * 复用 system_config 存储并统一加 `dict.` 前缀（后端接口会自动过滤）。
- */
 export default function DataDict() {
   const { toast, confirm } = useUI()
   const [groups, setGroups] = useState<DictGroup[]>([])
@@ -89,7 +81,6 @@ export default function DataDict() {
     }
   }
 
-  /** 字典自更新：扫描车辆品牌 / 维保故障类型 / 会员权益等级，把库中实际值同步进字典 */
   const handleSync = async () => {
     const ok = await confirm({
       title: '字典自更新',
@@ -164,10 +155,8 @@ export default function DataDict() {
       </div>
 
       <div className="table-wrap">
-        {/* 列宽由 CSS 类控制（dict-col-*）：桌面 table-layout:fixed 保持六个分组表格几何一致、
-            表头不跳动；手机端（≤620px）隐藏备注/存储键列并重设剩余列宽，避免内联百分比
-            宽度压过媒体查询导致手机端列宽失调。
-            原「排序」列只是行号（信息量为零），已删除——字典项按添加顺序排列即隐含顺序。 */}
+        {
+}
         <table className="data-table dict-table nowrap-table">
           <colgroup>
             <col className="dict-col-1" />

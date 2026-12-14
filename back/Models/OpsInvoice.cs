@@ -5,10 +5,6 @@ using ERental.Services;
 
 namespace ERental.Models;
 
-/// <summary>
-/// 电子发票申请：门店只登记抬头、税号、金额与接收邮箱，实际开票由财务在外部开票系统完成。
-/// 状态保留「待开票 / 已开票 / 已驳回 / 已红冲」，不伪造发票号码。
-/// </summary>
 [Table("ops_invoice")]
 public class OpsInvoice
 {
@@ -77,7 +73,6 @@ public class OpsInvoice
         if (customerId <= 0) throw new BusinessException("发票必须关联客户");
         if (string.IsNullOrWhiteSpace(title)) throw new BusinessException("请填写发票抬头");
         if (invoiceType is not ("电子普通发票" or "增值税专用发票")) throw new BusinessException("发票类型不支持");
-        // 个人电子普票可以没有税号；专用发票必须填纳税人识别号
         if (invoiceType == "增值税专用发票" && string.IsNullOrWhiteSpace(taxNo))
             throw new BusinessException("专用发票必须填写纳税人识别号");
         if (amount <= 0) throw new BusinessException("开票金额必须大于 0");

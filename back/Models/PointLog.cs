@@ -4,10 +4,6 @@ using ERental.Data;
 
 namespace ERental.Models;
 
-///<summary>
-/// 积分流水：只增不改，余额随每次变动落快照，便于对账与顾客申诉。
-/// 规则：结算实付租金 1 元得 1 分；100 分抵 1 元，单笔最多抵订单租金的 10%。
-///</summary>
 [Table("point_log")]
 public class PointLog
 {
@@ -26,11 +22,9 @@ public class PointLog
     [ForeignKey(nameof(CustomerId))]
     public Customer? Customer { get; init; }
 
-    ///<summary>正数获得、负数消耗</summary>
     [Column("change_amount")]
     public int ChangeAmount { get; private set; }
 
-    ///<summary>本次变动后的余额</summary>
     [Column("balance")]
     public int Balance { get; private set; }
 

@@ -15,7 +15,6 @@ namespace ERental.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-//支付记录查询：管理员/财务（对账）
 [Authorize(Policy = Policies.AnyRole)]
 public class PaymentController(PaymentService svc, AlipayService alipay, WechatPayService wechat, BankPayService bank, PayConfigService payConfig, BalanceService balance, OrderService orders, LogService logs, MemberService member, PaymentReconcileService reconcile, ILogger<PaymentController> logger) : ControllerBase
 {
@@ -31,39 +30,31 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
     private readonly PaymentReconcileService _reconcile = reconcile;
     private readonly ILogger<PaymentController> _logger = logger;
 
-    ///<summary>支付渠道回调端点约定的响应类型：支付宝/微信/银行卡都只认纯文本</summary>
     private const string ContentTypeText = "text/plain";
 
     private bool IsCustomer => User.IsInRole(AuthService.RoleCustomer);
-    ///<summary>匿名回跳（支付宝同步返回时可能没有我方登录态）：只回状态，不回金额与网关交易号</summary>
     private bool IsAnonymous => User.Identity?.IsAuthenticated != true;
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>匿名端点（支付回调）取不到操作人</summary>
     private int? CurrentUserIdOrNull => int.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var id) ? id : null;
 
     private string? ClientIp => Services.ClientIp.Resolve(HttpContext);
 
-    ///<summary>浏览器此刻的地址栏源：优先 X-Client-Origin（前端拦截器注入）</summary>
-    private string? ClientOrigin => PayConfigService.ResolveClientOrigin(Request.Headers["X-Client-Origin"].ToString(), Request.Headers.Referer.ToString());//NOSONAR 访问源只能从原始请求头读取，Header/Referer 无法用模型绑定，且这里只是取值不做信任判断
+    private string? ClientOrigin => PayConfigService.ResolveClientOrigin(Request.Headers["X-Client-Origin"].ToString(), Request.Headers.Referer.ToString());
 
-    ///<summary>支付完成后引导用户返回的前端地址（微信 H5 的 redirect_url、支付宝 return_url 等）</summary>
     private async Task<string> BuildReturnUrl(string orderNo, string payType)
     {
         var baseUrl = await _payConfig.BuildReturnUrlAsync(ClientOrigin, "pay-result");
-        //拿不到地址就返回空
         if (string.IsNullOrWhiteSpace(baseUrl)) return string.Empty;
         return $"{baseUrl}{(baseUrl.Contains('?') ? "&" : "?")}orderNo={Uri.EscapeDataString(orderNo)}&payType={Uri.EscapeDataString(payType)}";
     }
 
-    ///<summary>管理员操作审计：记录「谁、何时、调了哪个接口、结果如何」</summary>
     private Task AuditAsync(string action, bool ok, string? detail = null, int? actorId = null)
     {
         var content = detail == null ? action : $"{action}（{detail}）";
         return _logs.WriteLog(actorId ?? CurrentUserIdOrNull, content, "支付管理", ok ? "成功" : "失败", ClientIp);
     }
 
-    ///<summary>自检审计文案</summary>
     private static string DescribeSelfCheck(bool signatureAccepted, bool enabled)
     {
         if (signatureAccepted) return "签名通过";
@@ -71,7 +62,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         return "未启用/未配置";
     }
 
-    ///<summary>支付宝接线自检：一键判断当前配置能否联通</summary>
     [HttpGet("alipay/selfcheck")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> CheckPayChannel()
@@ -93,7 +83,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>微信支付接线自检：向网关发一次最小查询</summary>
     [HttpGet("wechat/selfcheck")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> CheckWechatChannel()
@@ -116,7 +105,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>银行卡支付接线自检：向收单网关发一次同构签名探测</summary>
     [HttpGet("bank/selfcheck")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> CheckBankChannel()
@@ -139,17 +127,14 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>顾客端支付渠道状态（无凭证，可匿名）：下单页据此标注「正式/模拟/未配置」</summary>
     [HttpGet("channels/public")]
     [AllowAnonymous]
     public async Task<IActionResult> GetPublicPayChannels() => Ok(new ApiResponse<PublicPaymentChannelsDto> { Data = await _payConfig.GetPublicChannelsAsync() });
 
-    ///<summary>三条通道（支付宝/微信/银行卡）的接线状态汇总</summary>
     [HttpGet("channels")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> GetPayChannels() => Ok(new ApiResponse<PaymentChannelsDto> { Data = await _payConfig.GetChannelsAsync() });
 
-    ///<summary>账户余额：企业支付宝+微信支付商户，并附本地账目对照</summary>
     [HttpGet("balances")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> GetPayBalances([FromQuery] bool force = false)
@@ -163,7 +148,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
         catch (Exception ex)
         {
-            //BalanceService 内部已兜底，走到这里属意外（如本地账目统计失败）
             _logger.LogError(ex, "余额查询接口异常（{ExType}）", ex.GetType().Name);
             await AuditAsync("查询支付账户余额", false, "执行异常");
             return Ok(new ApiResponse<BalanceOverviewDto>
@@ -174,12 +158,10 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>读取支付配置（管理员端回显）</summary>
     [HttpGet("config")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> GetPayConfig() => Ok(new ApiResponse<PayConfigViewDto> { Data = await _payConfig.GetViewAsync() });
 
-    ///<summary>读取单个密钥的指纹（不回传明文）：管理端只能用指纹确认配置已保存</summary>
     [HttpGet("config/secret")]
     [Authorize(Policy = Policies.AdminOnly)]
     [SkipAudit]
@@ -202,19 +184,16 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         });
     }
 
-    ///<summary>保存支付配置</summary>
     [HttpPut("config")]
     [Authorize(Policy = Policies.AdminOnly)]
-    [SkipAudit]   //本方法内已有 AuditAsync，会记录生效模式；自动审计再记一条属重复
+    [SkipAudit]
     public async Task<IActionResult> SavePayConfig([FromBody] SavePayConfigDto dto)
     {
         try
         {
             await _payConfig.SaveViewAsync(dto);
-            //凭证可能已换账户，旧的余额缓存不再代表同一账户，必须失效
             BalanceService.InvalidateCache();
             var view = await _payConfig.GetViewAsync();
-            //审计只记"改了哪些字段名"，绝不记字段值（那里面是密钥）
             await AuditAsync("保存支付配置", true, $"生效模式 {view.Mode}");
             return Ok(new ApiResponse<PayConfigViewDto>
             {
@@ -224,23 +203,19 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
         catch (Exception ex)
         {
-            //保存链路会经手密钥
             _logger.LogWarning(ex, "保存支付配置失败（{ExType}）", ex.GetType().Name);
             await AuditAsync("保存支付配置", false, "保存失败");
-            //先按统一口径翻译（业务中文原样/驱动原文转中文），再对保留下来的细节做密钥脱敏
             var safe = SecretMasker.Scrub(ErrorText.Safe(ex), dto.ProdPrivateKey, dto.ProdAlipayPublicKey, dto.SandboxPrivateKey, dto.SandboxAlipayPublicKey, dto.WechatApiV3Key, dto.WechatPrivateKey, dto.BankSignKey);
             return BadRequest(new ApiResponse<object> { Code = 400, Message = safe, Success = false });
         }
     }
 
-    ///<summary>支付记录列表：可按状态+时间段（from/to，闭区间）筛选，并强制分页返回总数</summary>
     [HttpGet]
     [Authorize(Policy = Policies.AnyStaff)]
     public async Task<IActionResult> QueryPaymentRecords(string? status, DateTime? from, DateTime? to, int page = 1, int size = 50)
     {
         try
         {
-            //读接口对"连接层瞬时故障"整段重试
             var data = await DbConcurrency.RetryTransientAsync(
                 () => _svc.GetAll(status, from, to, page, size),
                 _logger,
@@ -254,7 +229,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>手动触发支付渠道对账；不传 orderNo 时按时间窗批量扫描，传单号时只查这一单</summary>
     [HttpPost("reconcile")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> RunReconcile(string? orderNo = null)
@@ -273,7 +247,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>支付渠道对账差异列表（不含每日巡检心跳行）</summary>
     [HttpGet("reconcile/logs")]
     [Authorize(Policy = Policies.FinanceOnly)]
     public async Task<IActionResult> QueryReconcileLogs(int days = 30, int page = 1, int size = 50)
@@ -290,19 +263,16 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>发起支付：为订单创建支付并返回收银台地址</summary>
     [HttpPost("create")]
     [Authorize(Policy = Policies.AdminOrReceptionOrCustomer)]
     public async Task<IActionResult> CreatePayment([FromBody] CreatePayDto dto)
     {
         try
         {
-            //先回收超时未支付的订单
             await _orders.ReleaseExpiredPendingOrders();
 
             var order = await _svc.FindOrderAsync(dto.OrderNo) ?? throw new BusinessException("订单不存在");
 
-            //顾客只能为自己的订单付款
             if (IsCustomer && order.CustomerId != CurrentUserId) return StatusCode(403, new ApiResponse<object> { Code = 403, Message = "无权支付该订单", Success = false });
 
             if (order.OrderStatus is "已支付" or "租赁中")
@@ -326,14 +296,11 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
             var amount = order.TotalRent + order.Deposit;
             var payType = string.IsNullOrWhiteSpace(dto.PayType) ? "支付宝" : dto.PayType.Trim();
 
-            //发起支付即把支付记录的渠道从下单占位（「待定」）更新为顾客本次所选
             await _svc.SetPendingChannelAsync(order.OrderId, payType);
 
-            //当前生效模式决定是否真实支付（生产/沙箱为真实，模拟为内置收银台）
             var rt = await _payConfig.ResolveAsync();
             var realAlipay = rt is { IsReal: true, CredentialsComplete: true };
 
-            //按渠道路由到各自的支付服务
             string payUrl;
             string qrCode = "";
             string payMode = "";
@@ -341,7 +308,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
             switch (payType)
             {
                 case "支付宝":
-                    //return_url/notify_url 都必须按用户当前访问源生成：写死配置值时
                     payUrl = await _alipay.CreatePagePayAsync(
                         order.OrderNo, $"电动车租赁订单 {order.OrderNo}", amount,
                         await BuildReturnUrl(order.OrderNo, "支付宝"),
@@ -390,9 +356,8 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>支付宝异步回调</summary>
     [HttpPost("alipay/notify")]
-    [AllowAnonymous]   //回调来自支付宝服务器，无我方 JWT，必须匿名+靠验签保真
+    [AllowAnonymous]
     public async Task<IActionResult> AlipayNotify()
     {
         try
@@ -403,13 +368,11 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
         catch (Exception ex)
         {
-            //回调处理异常不能 500：返回 failure 让支付宝按策略重推，同时留下日志
             _logger.LogError(ex, "支付宝回调处理异常（{ExType}）", ex.GetType().Name);
             return Content("failure", ContentTypeText);
         }
     }
 
-    ///<summary>内置模拟收银台（/mock-pay）的支付通知入口</summary>
     [HttpPost("mock/notify")]
     [AllowAnonymous]
     public async Task<IActionResult> MockNotify()
@@ -417,19 +380,16 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         try
         {
             var form = Request.Form.ToDictionary(kv => kv.Key, kv => kv.Value.ToString());
-            //端点匿名，模拟通知只允许本机发起
             var remoteIp = HttpContext.Connection.RemoteIpAddress;
             var isLoopback = remoteIp is not null && IPAddress.IsLoopback(remoteIp);
             var r = await _alipay.HandleMockNotifyAsync(form, isLoopback);
             form.TryGetValue("out_trade_no", out var orderNo);
-            //端点匿名（与真实回调一样没有我方 JWT），故显式传 null 作为操作人
             await AuditAsync("模拟收银台支付通知", r.Accepted, $"订单 {orderNo}：{r.Message}");
 
             return Ok(new ApiResponse<MockNotifyResult>
             {
                 Data = r,
                 Success = r.Accepted,
-                //失败时把服务端判定的具体原因带出去，前端直接显示，用户才知道下一步该补什么
                 Message = r.Message,
                 Code = r.Accepted ? 200 : 400
             });
@@ -447,17 +407,14 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>微信支付异步回调（APIv3，正式通道）</summary>
     [HttpPost("wechat/notify")]
-    [AllowAnonymous]   //回调来自微信支付服务器，无我方 JWT，必须匿名+靠验签保真
+    [AllowAnonymous]
     public async Task<IActionResult> WechatNotify()
     {
-        //验签必须基于原始报文
         using var reader = new StreamReader(Request.Body);
         var body = await reader.ReadToEndAsync(HttpContext.RequestAborted);
 
         var headers = new Dictionary<string, string>();
-        //头名称以 WechatPayService.NotifyHeaders 为唯一来源：官方是 Wechatpay-*，写错会导致验签全部失败
         foreach (var h in WechatPayService.NotifyHeaders)
             if (Request.Headers.TryGetValue(h, out var v))
                 headers[h] = v.ToString();
@@ -465,18 +422,15 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         try
         {
             var (ok, msg) = await _wechat.HandleNotifyAsync(headers, body);
-            //订单号在解密后的报文里，这里拿不到明文订单号
             return ok ? Ok(new { code = "SUCCESS", message = "成功" }) : BadRequest(new { code = "FAIL", message = msg });
         }
         catch (Exception ex)
         {
-            //回调处理异常不能把细节外泄：回 4xx 让微信按策略重推，日志只记异常类型
             _logger.LogError(ex, "微信回调处理异常（{ExType}）", ex.GetType().Name);
             return BadRequest(new { code = "FAIL", message = "处理异常" });
         }
     }
 
-    ///<summary>银行卡收银网关异步回调（正式通道）</summary>
     [HttpPost("bank/notify")]
     [AllowAnonymous]
     public async Task<IActionResult> BankNotify()
@@ -496,17 +450,14 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
     }
 
-    ///<summary>查询支付状态：前端支付页轮询</summary>
     [HttpGet("{orderNo}/status")]
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.PayStatus)]
     public async Task<IActionResult> GetPayStatus(string orderNo)
     {
-        //── 会员购买（HY 交易号）
         if (orderNo.StartsWith("HY")) return await MemberPayStatus(orderNo);
 
         var order = await _svc.FindOrderAsync(orderNo);
-        //补缴单（out_trade_no 为 SP- 前缀）没有租赁订单号
         if (order == null)
         {
             var supplementPayId = await _svc.FindSupplementPayIdAsync(orderNo);
@@ -517,17 +468,12 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
 
         if (IsCustomer && order.CustomerId != CurrentUserId) return StatusCode(403, new ApiResponse<object> { Code = 403, Message = "无权查看该订单", Success = false });
 
-        //若本地仍为待支付，向支付渠道主动查一次
         await RefreshPendingOrderAsync(order);
 
-        //取本单最近一笔「钱到过账」的支付记录回传交易号：结算后退押金会把记录改成「部分退款」
         var record = await _svc.LatestArrivedAsync(order.OrderId);
 
-        //「支付成功」不能只盯「已支付/租赁中」两个状态
         var paid = order.OrderStatus is "已支付" or "租赁中" or "已完结" || PayStatuses.IsMoneyArrived(record?.PayStatus);
 
-        //匿名轮询只回传「付没付」所需的最小信息：订单主键与内部状态不外泄，
-        //订单号本身就是付款凭证，知道单号的人不需要再拿到数据库 ID 和完整状态机。
         var anonStatus = paid ? "已支付" : (order.OrderStatus == "已取消" ? "已取消" : "待支付");
 
         return Ok(new ApiResponse<PayStatusDto>
@@ -544,27 +490,21 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         });
     }
 
-    ///<summary>本地仍为待支付时按所选渠道查单：应对回调延迟/丢包，查完重载实体</summary>
     private async Task RefreshPendingOrderAsync(RentalOrder order)
     {
-        //模拟收银台的入账由 mock/notify 主动推送，本地状态即真相，无需查单
         if (order.OrderStatus != "待支付") return;
 
         var latestType = await _svc.LatestPayTypeAsync(order.OrderId);
 
-        //占位渠道（「待定」/空）要跳过：那表示顾客还没点过「去支付」，渠道侧压根没有这笔交易
         if (latestType.Length == 0 || latestType == PayStatuses.ChannelPlaceholder) return;
 
-        //三个通道各查各的：银行卡订单必须走银行卡查单
         if (latestType == "微信") await _wechat.QueryTradeStatusAsync(order.OrderNo);
         else if (latestType == "银行卡") await _bank.QueryTradeStatusAsync(order.OrderNo);
         else await _alipay.QueryTradeStatusAsync(order.OrderNo);
 
-        //查单兜底会当场幂等入账，必须重载
         await _svc.ReloadAsync(order);
     }
 
-    ///<summary>补缴单状态查询（SP- 交易号）：口径与订单一致，待支付时按所选通道查单兜底</summary>
     private async Task<IActionResult> SupplementPayStatus(int payId)
     {
         var rec = await _svc.FindPayRecordAsync(payId, "supplement");
@@ -576,7 +516,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
             if (!own) return StatusCode(403, new ApiResponse<object> { Code = 403, Message = "无权查看该补缴单", Success = false });
         }
 
-        //本地仍待支付时向渠道查一次
         if (rec.PayStatus == "待支付" && rec.OutTradeNo is { Length: > 0 } tradeNo)
         {
             if (rec.PayType == "微信") await _wechat.QueryTradeStatusAsync(tradeNo);
@@ -604,13 +543,11 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         });
     }
 
-    ///<summary>会员购买状态查询（HY 交易号）：读取 memberpay</summary>
     private async Task<IActionResult> MemberPayStatus(string tradeNo)
     {
         var view = await _member.GetPurchaseView(tradeNo);
         if (!view.Exists) return NotFound(new ApiResponse<object> { Code = 404, Message = "会员购买记录不存在", Success = false });
 
-        //交易号虽然高熵，但顾客登录态下仍要校验归属：不能拿别人的 HY 号查金额与支付交易号
         if (IsCustomer && view.CustomerId != CurrentUserId)
             return StatusCode(403, new ApiResponse<object> { Code = 403, Message = "无权查看该笔会员购买", Success = false });
 
@@ -618,8 +555,7 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         var statusText = view.Done ? "已支付" : "待支付";
         var alipayNo = view.AlipayTradeNo;
 
-        //时间戳由 MemberService 用 AppClock.Now 写入（本地时间、Kind=Unspecified）
-        if (!paid && AppClock.Now - view.CreateTime > TimeSpan.FromHours(MemberService.PendingExpireHours))   //NOSONAR 两端均为本地时间，改用 UtcNow 会改变过期判定结果
+        if (!paid && AppClock.Now - view.CreateTime > TimeSpan.FromHours(MemberService.PendingExpireHours))
             statusText = "已过期";
 
         if (!paid && statusText == "待支付")
@@ -639,7 +575,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         });
     }
 
-    ///<summary>会员购买查单兜底</summary>
     private async Task<(bool Paid, string StatusText, string AlipayNo)> QueryMemberPurchaseAsync(string tradeNo, string statusText, string alipayNo)
     {
         try
@@ -655,17 +590,11 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         }
         catch (Exception ex)
         {
-            //查单失败不打断轮询，回退暂存状态
             _logger.LogWarning(ex, "查询会员购买 {TradeNo} 状态失败（{ExType}）", tradeNo, ex.GetType().Name);
             return (false, statusText, alipayNo);
         }
     }
 
-    ///<summary>
-    /// 手工退款：只允许管理员/财务操作。前台在结算流程里退款走 SettlementService，
-    /// 这条接口是「对账时发现多收/需单独退」的兜底，不能让任意员工绕过结算直接动钱。
-    /// 退款原因与操作人一并写审计日志，事后可追责。
-    /// </summary>
     [HttpPut("{id:int}/refund")]
     [Authorize(Policy = Policies.FinanceOnly)]
     public async Task<IActionResult> RefundPayment(int id, [FromBody] decimal amount, [FromQuery] string? reason = null)
@@ -673,7 +602,6 @@ public class PaymentController(PaymentService svc, AlipayService alipay, WechatP
         var detail = $"支付流水 {id}，金额 ¥{amount:0.00}" + (string.IsNullOrWhiteSpace(reason) ? "" : $"，原因：{reason.Trim()}");
         try
         {
-            //返回值区分「真的原路退回」与「仅账面登记」，前台/财务必须看得见差别
             var r = await _svc.Refund(id, amount, reason);
             await AuditAsync("手工退款", true, detail);
             return Ok(new ApiResponse<object> { Message = r.Message, Data = r });

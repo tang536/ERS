@@ -16,7 +16,6 @@ public class ContractController(ContractService svc) : ControllerBase
     private readonly ContractService _svc = svc;
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>查看合同：已签署返回留档正文，未签署返回按当前订单生成的预览</summary>
     [HttpGet("order/{orderId:int}")]
     public async Task<IActionResult> GetContract(int orderId)
     {
@@ -24,7 +23,6 @@ public class ContractController(ContractService svc) : ControllerBase
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>手写签名并留档（同一订单只能签一次）</summary>
     [HttpPost("sign")]
     public async Task<IActionResult> SignContract([FromBody] SignContractInput input)
     {

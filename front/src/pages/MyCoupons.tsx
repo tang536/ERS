@@ -8,17 +8,6 @@ import { qrSvg } from '@/utils/qrcode'
 import { fmtD } from '@/utils/datetime'
 import type { MyCoupon } from '@/types'
 
-/**
- * 顾客端「我的优惠券」。
- *
- * 两条入口都在这一页：
- *   1. 兑换码——管理员在运营配置里给券设码并勾选「开放兑换」后，顾客输码自助领券；
- *   2. 核销二维码——二维码内容不是裸券码，而是服务端短时签发的签名令牌：
- *      绑定 customer_coupon.id、3 分钟过期；前台扫码后解析出**持券顾客**与券面信息再核销。
- * 令牌自带 `ERENTAL:COUPON:QT1.` 前缀，避免扫码枪把普通条码误当成券码；
- * 后端解析时会剥前缀，顾客手输裸码仍走兼容路径。
- */
-
 const money = (v: number) => `¥${(Number.isFinite(v) ? v : 0).toFixed(2)}`
 
 type TabKey = '未使用' | '已使用' | '已过期'
@@ -34,7 +23,6 @@ export default function MyCoupons() {
   const [tab, setTab] = useState<TabKey>('未使用')
   const [code, setCode] = useState('')
   const [redeeming, setRedeeming] = useState(false)
-  /** 兑换码弹窗：入口收在「我的优惠券」标题栏右上角，避免在页首再占一张卡 */
   const [redeemOpen, setRedeemOpen] = useState(false)
   const [profile, setProfile] = useState<any>(null)
 
@@ -97,7 +85,6 @@ export default function MyCoupons() {
     }
   }
 
-  /** 向服务端申请短时签名票：二维码内容不再是裸券码，截图转发也会很快失效 */
   const loadQr = async (c: MyCoupon) => {
     setQrLoading(true)
     setQrMarkup('')
@@ -139,7 +126,7 @@ export default function MyCoupons() {
 
   return (
     <div>
-      {/* ===== 我的券 ===== */}
+      {}
       <div className="card">
         <div className="card-title">
           <Icon name="coupon" size={18} chip />我的优惠券

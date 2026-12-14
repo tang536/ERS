@@ -3,18 +3,14 @@ using System.Text;
 
 namespace ERental.Services;
 
-///<summary>启动时决定 JWT 签名密钥</summary>
 internal static class SigningKeyProvider
 {
-    ///<summary>HS256 要求密钥至少 256 位</summary>
     public const int MinLength = 32;
 
     private const int SecretBytes = 48;
 
-    ///<summary>仓库历史上出现过的默认值/模板占位符，命中即当作「没配」，重新随机</summary>
     private static readonly string[] InsecureMarkers = { "ChangeMe", "DoNotUseInProduction", "your-secret", "<" };
 
-    ///<summary>解析出可用的签名密钥</summary>
     public static string Resolve(IConfiguration cfg, IHostEnvironment env, out string source)
     {
         var configured = cfg["Jwt:Key"];
@@ -42,12 +38,10 @@ internal static class SigningKeyProvider
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         try
         {
-            //CreateNew
             using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             using var writer = new StreamWriter(fs, new UTF8Encoding(false));
             writer.Write(generated);
 
-            //只有属主可读，别让同机其他账号顺手拷走
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 
             source = "新生成的密钥文件 " + path;

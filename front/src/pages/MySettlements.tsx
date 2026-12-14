@@ -3,13 +3,6 @@ import Icon from '@/components/Icon'
 import { useCustomerSettlements } from '@/hooks/useCustomerSettlements'
 import { SettleCard, OrphanSupplementCard } from './components/SettleCards'
 
-/**
- * 归还结算单（顾客侧独立页面）。
- *
- * 与「我的租赁订单」拆开：订单页只看租期、状态和操作；本页只回答一件事——
- * 这单车还回来以后，租金怎么算、押金退多少、还欠不欠钱。
- * 数据加载、补缴去重与卡片渲染与订单页共享，避免两页出现两种口径。
- */
 export default function MySettlements() {
   const navigate = useNavigate()
   const { settles, orphanSupplements, loading, reload } = useCustomerSettlements()

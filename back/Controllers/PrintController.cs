@@ -11,7 +11,6 @@ namespace ERental.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-//这里刻意只写[Authorize]（= 仅要求已登录）
 [Authorize(Policy = Policies.AnyAuthenticated)]
 public class PrintController(PrintService svc, ReportService reportSvc, OrderService orderSvc) : ControllerBase
 {
@@ -22,7 +21,6 @@ public class PrintController(PrintService svc, ReportService reportSvc, OrderSer
     private bool IsCustomer => User.IsInRole(AuthService.RoleCustomer);
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>订单小票：随开单使用</summary>
     [HttpGet("order/{orderId:int}")]
     [Authorize(Policy = Policies.AdminOrReceptionOrCustomer)]
     public async Task<IActionResult> PrintOrderReceipt(int orderId)
@@ -31,7 +29,6 @@ public class PrintController(PrintService svc, ReportService reportSvc, OrderSer
         {
             if (IsCustomer)
             {
-                //详情 DTO 不携带 customerId，归属判断单独取一列
                 if (await _orderSvc.GetOwnerCustomerId(orderId) != CurrentUserId)
                     return StatusCode(403, new ApiResponse<object> { Code = 403, Message = "只能打印本人订单的小票", Success = false });
             }
@@ -41,7 +38,6 @@ public class PrintController(PrintService svc, ReportService reportSvc, OrderSer
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new { message = ErrorText.Safe(ex) }); }
     }
 
-    ///<summary>结算单小票：随归还结算使用</summary>
     [HttpGet("settle/{settleId:int}")]
     [Authorize(Policy = Policies.ReceptionOrFinance)]
     public async Task<IActionResult> PrintSettleReceipt(int settleId)
@@ -54,7 +50,6 @@ public class PrintController(PrintService svc, ReportService reportSvc, OrderSer
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new { message = ErrorText.Safe(ex) }); }
     }
 
-    ///<summary>营收报表导出：统计报表模块 → 仅财务（营收属资金口径，财务查看范围＞管理员）</summary>
     [HttpGet("export/revenue")]
     [Authorize(Policy = Policies.FinanceOnly)]
     public async Task<IActionResult> ExportReport(DateTime? from, DateTime? to)
@@ -76,22 +71,18 @@ public class PrintController(PrintService svc, ReportService reportSvc, OrderSer
         return CsvFile(sb.ToString(), "营收报表");
     }
 
-    ///<summary>报表打印视图：管理员/财务，返回带打印样式的 HTML</summary>
     [HttpGet("report-view")]
     [Authorize(Policy = Policies.ReportRead)]
     public async Task<IActionResult> PrintReport(DateTime? from = null, DateTime? to = null) => Content(await _svc.ReportHtml(from, to), "text/html; charset=utf-8");
 
-    ///<summary>订单明细导出：订单查询与打印</summary>
     [HttpGet("export/orders")]
     [Authorize(Policy = Policies.AdminOrReception)]
     public async Task<IActionResult> ExportOrdersCsv(string? status, string? keyword, DateTime? dateFrom = null, DateTime? dateTo = null) => CsvFile(await _svc.OrderListCsv(status, keyword, dateFrom, dateTo), "订单明细");
 
-    ///<summary>维保记录导出：维保记录查询与打印</summary>
     [HttpGet("export/maintenance")]
     [Authorize(Policy = Policies.AdminOnly)]
     public async Task<IActionResult> ExportMaintenanceCsv(string? status) => CsvFile(await _svc.MaintenanceListCsv(status), "维保记录");
 
-    ///<summary>统一输出 CSV</summary>
     private FileContentResult CsvFile(string content, string name)
     {
         var bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(content)).ToArray();

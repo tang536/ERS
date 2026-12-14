@@ -7,16 +7,6 @@ import Icon from '@/components/Icon'
 import type { RentableVehicle } from '@/types'
 import { money } from '@/utils/money'
 
-/**
- * 顾客端「线上租车」首页。
- *
- * 交互按需求改成「先看车、再看详情」：本页只做全量车辆陈列与排序，
- * 点击某一台车才进入 `/rent/:vehicleId` 详情页选租期、试算、用券/积分/增值服务。
- * 原来的「下拉框选车 + 同页填表单」在手机上要把整张表单滚完才看得见价格，
- * 顾客既比不了车，也不知道自己点的是哪一台。
- */
-
-/** 排序维度：都对应顾客真实会问的问题（哪台便宜 / 哪台新 / 哪台多人租） */
 type SortKey = 'recommend' | 'priceAsc' | 'priceDesc' | 'depositAsc' | 'popular' | 'newest'
 
 const SORTS: Array<{ key: SortKey; label: string; hint: string }> = [
@@ -28,8 +18,6 @@ const SORTS: Array<{ key: SortKey; label: string; hint: string }> = [
   { key: 'newest', label: '新车优先', hint: '按购入时间' },
 ]
 
-
-/** 车龄（年）：只用于「新车优先」的展示，不暴露购入价 */
 const ageText = (buyTime?: string | null) => {
   if (!buyTime) return '车龄未知'
   const years = (Date.now() - new Date(buyTime).getTime()) / (365.25 * 24 * 3600 * 1000)
@@ -50,7 +38,6 @@ export default function RentBike() {
   const [sort, setSort] = useState<SortKey>('recommend')
   const [keyword, setKeyword] = useState('')
 
-  /** 实名认证以服务端档案为准：本地缓存的 profileCompleted 可能已经过期 */
   const verified = !!profile && !!profile.idCard && !!profile.contactPhone
 
   const loadProfile = useCallback(() => {
@@ -77,7 +64,6 @@ export default function RentBike() {
   useEffect(loadProfile, [loadProfile])
   useEffect(() => { loadVehicles() }, [loadVehicles])
 
-  /** 关键字只看车牌与品牌：顾客在门店现场最常说的是「那台 A002」 */
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
     if (!kw) return vehicles
@@ -99,7 +85,6 @@ export default function RentBike() {
           return bt - at
         })
       default:
-        // 综合：先把押金低、租金低的排前面，同价位再看人气，避免「默认序」看起来像没排
         return list.sort((a, b) => {
           const scoreA = a.hourlyRent / 2 + a.deposit / 500 - (a.orderCount || 0) / 20
           const scoreB = b.hourlyRent / 2 + b.deposit / 500 - (b.orderCount || 0) / 20
@@ -134,7 +119,7 @@ export default function RentBike() {
         </div>
       )}
 
-      {/* ===== 一行放完搜索、排序与刷新：搜索在最左，排序收进下拉 ===== */}
+      {}
       <div className="rent-toolbar">
         <div className="rent-search">
           <Icon name="search" size={15} />
@@ -173,7 +158,7 @@ export default function RentBike() {
         </button>
       </div>
 
-      {/* ===== 车辆列表 ===== */}
+      {}
       {loading && vehicles.length === 0 ? (
         <div className="loading-line"><Icon name="refresh" size={18} />正在加载可租车辆…</div>
       ) : sorted.length === 0 ? (

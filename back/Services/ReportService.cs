@@ -7,19 +7,15 @@ namespace ERental.Services;
 
 public class ReportService(AppDbContext db, MessageService messages) : INotificationSource
 {
-    ///<summary>报表日期格式：按天</summary>
     private const string DateFormatDay = "yyyy-MM-dd";
 
-    ///<summary>报表日期格式：按月</summary>
     private const string DateFormatMonth = "yyyy-MM";
 
-    ///<summary>预警类型：维保工单</summary>
     private const string AlertTypeMaintenance = "maintenance";
 
     private readonly AppDbContext _db = db;
     private readonly MessageService _messages = messages;
 
-    ///<summary>统计看板</summary>
     public async Task<VisualReport> GetDashboard(DateTime? from = null, DateTime? to = null)
     {
         var today = AppClock.Now.Date;
@@ -27,10 +23,8 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         var now = AppClock.Now;
         var soon = now.AddHours(24);
 
-        //区间解析与财务下钻共用同一口径：右端点取次日 00:00
         var (rangeFrom, rangeTo, hasRange) = ResolveDateRange(from, to);
 
-        //落在区间内的支付/订单
         var payQ = _db.PaymentRecords.Where(p => PayStatuses.MoneyArrived.Contains(p.PayStatus));
         var orderQ = _db.RentalOrders.AsQueryable();
         if (hasRange)
@@ -39,31 +33,25 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             orderQ = orderQ.Where(o => o.CreateTime >= rangeFrom && o.CreateTime < rangeTo);
         }
 
-        //趋势先填进本地字典，再随对象一次性构造
         var monthlyRevenue = new Dictionary<string, decimal>();
         var orderTrend = new Dictionary<string, int>();
 
         if (hasRange)
         {
             var days = (int)(rangeTo!.Value.Date - rangeFrom!.Value.Date).TotalDays;
-            //区间 ≤31 天按天铺点
             if (days <= 31) await FillDailyTrendAsync(rangeFrom.Value.Date, rangeTo.Value.Date, monthlyRevenue, orderTrend);
             else await FillMonthlyTrendAsync(rangeFrom.Value.Date, rangeTo.Value.Date, monthlyRevenue, orderTrend);
         }
         else
         {
-            //无区间：最近 7 天
             await FillDailyTrendAsync(AppClock.Now.AddDays(-6).Date, AppClock.Now.Date.AddDays(1), monthlyRevenue, orderTrend);
         }
 
-        //车辆状态分布
         var vehicleStatusStats = await _db.Vehicles
             .GroupBy(v => v.VehicleStatus).ToDictionaryAsync(g => g.Key, g => g.Count());
 
         var draft = new VisualReport
         {
-            //累计指标（指定区间时即为「区间内」指标）
-            //净营收 = 实收 - 退款：押金原路退回后不能继续算作营收，否则报表与对账页永远差一笔
             TotalRevenue = await payQ.SumAsync(p => p.PayAmount - p.RefundAmount),
             TotalOrders = await orderQ.CountAsync(),
             TotalCustomers = await _db.Customers.CountAsync(),
@@ -71,8 +59,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             VehicleStatusStats = vehicleStatusStats,
             OrderStatusStats = await orderQ.GroupBy(o => o.OrderStatus).ToDictionaryAsync(g => g.Key, g => g.Count()),
 
-            //首页看板指标
-            //与 TotalRevenue 同口径：当天退款当天扣减
             TodayRevenue = await _db.PaymentRecords.Where(p => PayStatuses.MoneyArrived.Contains(p.PayStatus) && p.PayTime.HasValue && p.PayTime >= today && p.PayTime < tomorrow).SumAsync(p => p.PayAmount - p.RefundAmount),
             TodayOrders = await _db.RentalOrders.CountAsync(o => o.CreateTime >= today && o.CreateTime < tomorrow),
             RentedCount = vehicleStatusStats.GetValueOrDefault("在租"),
@@ -83,14 +69,11 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             PendingPayCount = await _db.RentalOrders.CountAsync(o => o.OrderStatus == "待支付"),
             MaintenanceCount = vehicleStatusStats.GetValueOrDefault("维保"),
             IncompleteProfileCount = await _db.Customers.CountAsync(c => c.IdCard == null || c.IdCard == "" || c.ContactPhone == null || c.ContactPhone == ""),
-            //保养到期
             MaintenanceDueCount = (await GetMaintenanceDueAsync()).Count,
-            //营收趋势：无区间给最近 7 天
             MonthlyRevenue = monthlyRevenue,
             OrderTrend = orderTrend
         };
 
-        //运营指标取报表自身的累计值与订单状态分布来算
         var metrics = await ComputeOperationMetrics(orderQ, draft);
         return draft with
         {
@@ -103,25 +86,19 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
     }
 
-    ///<summary>计算管理员端专属的运营指标</summary>
     private static async Task<OperationMetrics> ComputeOperationMetrics(IQueryable<RentalOrder> orderQ, VisualReport report)
     {
-        //必须取回内存再算：DateTime 相减在 EF 里翻译不了
         var orders = await orderQ.Select(o => new { o.OrderStatus, o.VehicleId, o.LeaseStart, o.LeaseEnd }).ToListAsync();
 
-        //车辆总数直接取报表里的状态分布合计：口径与前端饼图一致，且不再额外查一次库
         var totalVehicleCount = report.VehicleStatusStats?.Values.Sum() ?? 0;
 
-        //使用率分母恒为「全部车辆」：运营关心的是车队整体周转，不是某个区间的存量
         var rentedVehicleCount = orders.Select(x => x.VehicleId).Distinct().Count();
         var vehicleUsageRate = totalVehicleCount == 0 ? 0m : Math.Round(rentedVehicleCount * 100m / totalVehicleCount, 1);
 
-        //取消率直接取报表里的订单状态分布，保证与前端柱状图看到的是同一份数
         var statusTotal = report.OrderStatusStats?.Values.Sum() ?? 0;
         var canceled = report.OrderStatusStats?.GetValueOrDefault("已取消") ?? 0;
         var cancelRate = statusTotal == 0 ? 0m : Math.Round(canceled * 100m / statusTotal, 1);
 
-        //LeaseEnd/LeaseStart 均为非空 DateTime，无需判空
         var durations = orders.Where(x => x.LeaseEnd > x.LeaseStart).Select(x => (x.LeaseEnd - x.LeaseStart).TotalHours).ToList();
         var avgRentHours = durations.Count == 0 ? 0m : Math.Round((decimal)durations.Average(), 1);
 
@@ -130,7 +107,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return new OperationMetrics(totalVehicleCount, rentedVehicleCount, vehicleUsageRate, avgRentHours, revenuePerVehicle, cancelRate);
     }
 
-    ///<summary>运营指标的中间结果：算完一次性交给报表，不再回头改报表字段</summary>
     private sealed record OperationMetrics(
         int TotalVehicleCount,
         int RentedVehicleCount,
@@ -139,20 +115,16 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         decimal RevenuePerVehicle,
         decimal CancelRate);
 
-    //财务下钻支持的维度
     public const string DimTime = "time";
     public const string DimOrder = "order";
     public const string DimMerchant = "merchant";
 
-    ///<summary>财务下钻：按「时间/订单/商户」三个维度拆开看金额构成与逐笔明细</summary>
     public async Task<FinanceDrillDto> GetFinanceDrillAsync(DateTime? from, DateTime? to, string? dim)
     {
         var dimension = NormalizeDimension(dim);
 
-        //区间右端点取「次日 00
         var (rangeFrom, rangeTo, hasRange) = ResolveDateRange(from, to);
 
-        //实收口径与对账页严格一致：只数订单支付（biz_type='order'）里「钱到过账」的记录
         var payQ = _db.PaymentRecords.Where(p => p.BizType == "order" && PayStatuses.MoneyArrived.Contains(p.PayStatus) && p.PayTime.HasValue);
         var orderQ = _db.RentalOrders.AsQueryable();
         if (hasRange)
@@ -161,10 +133,8 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             orderQ = orderQ.Where(o => o.CreateTime >= rangeFrom && o.CreateTime < rangeTo);
         }
 
-        //先落内存
         var pays = await payQ.ToListAsync();
         var orders = await orderQ.ToListAsync();
-        //订单维度要显示客户/车牌，单独带出（不影响上面两个集合）
         var orderExtras = dimension == DimOrder
             ? await LoadOrderExtrasAsync(orderQ)
             : new Dictionary<int, (string Customer, string Vehicle, string Status)>();
@@ -184,7 +154,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
         dto.NetIncome = Math.Round(dto.TotalReceived - dto.TotalRefund, 2);
 
-        //订单号 → 该订单的实收/退款，供「按订单」与「按时间」两个维度复用
         var payByOrder = AggregatePayByOrder(pays);
 
         switch (dimension)
@@ -199,7 +168,7 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
                 dto.Rows = BuildMerchantDrillRows(pays, dto.TotalReceived);
                 break;
 
-            default: //time
+            default:
                 var (timeColumns, timeRows) = BuildTimeDrillSection(pays, hasRange, rangeFrom, rangeTo);
                 dto.Columns = timeColumns;
                 dto.Rows = timeRows;
@@ -209,14 +178,12 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return dto;
     }
 
-    ///<summary>维度参数归一到三个受支持值：大小写/空格容错，未知值一律按「时间」处理（保持旧行为）</summary>
     private static string NormalizeDimension(string? dim)
     {
         var dimension = (dim ?? DimTime).Trim().ToLowerInvariant();
         return dimension is DimTime or DimOrder or DimMerchant ? dimension : DimTime;
     }
 
-    ///<summary>报表区间统一解析：右端点取「次日 00:00」</summary>
     private static (DateTime? From, DateTime? To, bool HasRange) ResolveDateRange(DateTime? from, DateTime? to)
     {
         var rangeFrom = from?.Date;
@@ -224,7 +191,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return (rangeFrom, rangeTo, rangeFrom.HasValue && rangeTo.HasValue);
     }
 
-    ///<summary>维度显示名</summary>
     private static string DimensionDisplayName(string dimension) => dimension switch
     {
         DimOrder => "按订单",
@@ -232,7 +198,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         _ => "按时间"
     };
 
-    ///<summary>订单维度用的客户/车牌/状态，按订单号索引</summary>
     private static async Task<Dictionary<int, (string Customer, string Vehicle, string Status)>> LoadOrderExtrasAsync(IQueryable<RentalOrder> orderQ)
     {
         var extra = await orderQ.Select(o => new
@@ -251,7 +216,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return orderExtras;
     }
 
-    ///<summary>按订单汇总实收/退款</summary>
     private static Dictionary<int, PayAgg> AggregatePayByOrder(List<PaymentRecord> pays) =>
         pays.GroupBy(p => p.OrderId)
             .ToDictionary(g => g.Key, g => new PayAgg
@@ -260,7 +224,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
                 Refund = g.Sum(x => x.RefundAmount)
             });
 
-    ///<summary>订单维度明细：一单一行，按创建时间倒序</summary>
     private static List<DrillRowDto> BuildOrderDrillRows(
         List<RentalOrder> orders,
         Dictionary<int, PayAgg> payByOrder,
@@ -288,7 +251,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return rows;
     }
 
-    ///<summary>商户维度明细：商户=收单渠道（支付宝/微信支付/银行卡）</summary>
     private static List<DrillRowDto> BuildMerchantDrillRows(List<PaymentRecord> pays, decimal totalReceived)
     {
         var rows = new List<DrillRowDto>();
@@ -312,10 +274,8 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return rows;
     }
 
-    ///<summary>时间维度明细</summary>
     private static (List<string> Columns, List<DrillRowDto> Rows) BuildTimeDrillSection(List<PaymentRecord> pays, bool hasRange, DateTime? rangeFrom, DateTime? rangeTo)
     {
-        //区间超过 31 天按天铺会出几百行
         var spanDays = hasRange ? (int)(rangeTo!.Value.Date - rangeFrom!.Value.Date).TotalDays : 7;
         var byMonth = spanDays > 31;
         var buckets = pays
@@ -343,28 +303,22 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return (columns, rows);
     }
 
-    ///<summary>某笔订单的收款聚合</summary>
     private sealed class PayAgg
     {
         public decimal Received { get; init; }
         public decimal Refund { get; init; }
     }
 
-    ///<summary>把员工侧的实时预警同步进通用 message 表</summary>
     public async Task SyncAsync(string receiverType, int receiverId)
     {
-        //实时预警只对员工有意义：顾客消息来自业务事件（退款/补缴），不靠状态推导
         if (receiverType != "staff") return;
 
-        //① 实时预警
         var alerts = await BuildNotifications();
         var liveGlobal = new HashSet<string>();
         foreach (var a in alerts)
         {
             var (refType, refId) = SplitAlertId(a.Id);
-            //本轮真正触发的全局预警（维保中/资料待完善/保养到期），供下一步清理旧行用
             if (GlobalAlertTypes.Contains(refType)) liveGlobal.Add(refType);
-            //KeepReadStateOnChange：实时预警的标题含「已逾期 N 小时」这类会自己走的时长
             await _messages.SendAsync(
                 ("staff", receiverId),
                 (refType, refId),
@@ -372,28 +326,22 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
                 (a.Level, a.Link, true));
         }
 
-        //② 清掉已经失效的实时预警行
         var liveKeys = await AlertLiveKeysAsync(liveGlobal);
 
-        //只取主键与业务键两列：清理只需要判定「哪些行已经没有对应预警」
         var realtimeRows = await _db.Messages.AsNoTracking().Where(m => m.ReceiverType == "staff" && m.ReceiverId == receiverId && RealtimeAlertTypes.Contains(m.RefType)).Select(m => new { m.MessageId, m.RefType, m.RefId }).ToListAsync();
 
         var deadIds = realtimeRows.Where(m => !liveKeys.Contains(AlertKey(m.RefType, m.RefId))).Select(m => m.MessageId).ToList();
 
         if (deadIds.Count > 0)
         {
-            //一条 DELETE ... IN(...) 结束，不再逐条挂到跟踪器上再 SaveChanges
             await _db.Messages.Where(m => deadIds.Contains(m.MessageId)).ExecuteDeleteAsync();
         }
     }
 
-    ///<summary>全局聚合类预警的 ref_id 固定值（不能为空：唯一索引里 NULL 互不相等，会反复插新行）</summary>
     private const string GlobalRefId = "global";
 
-    ///<summary>message 行业务键：与前端拿到的 Id（ref_type-ref_id）保持同一套拼法</summary>
     private static string AlertKey(string? refType, string? refId) => $"{refType}-{refId ?? string.Empty}";
 
-    ///<summary>本轮「应当存在」的实时预警键集合</summary>
     private async Task<HashSet<string>> AlertLiveKeysAsync(HashSet<string> liveGlobal)
     {
         var now = AppClock.Now;
@@ -416,21 +364,10 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
 
     private static readonly HashSet<string> GlobalAlertTypes = [AlertTypeMaintenance, "maintain_due", "profile_incomplete"];
 
-    ///<summary>由实时状态推导的预警类型：都随业务状态变化而失效，需要按轮次清理</summary>
     private static readonly HashSet<string> RealtimeAlertTypes = ["overdue", "expiring", "pending", AlertTypeMaintenance, "maintain_due", "profile_incomplete"];
 
-    ///<summary>把预警的稳定字符串 ID（overdue-12/maintain-due 等）拆成</summary>
     private static (string RefType, string RefId) SplitAlertId(string id) => id switch
     {
-        /*
-         * 全局聚合类预警（维保中车辆数/待完善资料数/保养到期数）没有业务实体，
-         * 归一到固定的 ref_id="global"。
-         *
-         * 这里不能像以前那样给空串：SendAsync 会把空串还原成 NULL，而 uk_msg_biz
-         * 的唯一索引里 NULL 彼此互不相等 —— MySQL 认为(staff,1,maintenance,NULL) 每条都不一样，
-         * ON DUPLICATE KEY 永远不命中，于是每轮 60 秒轮询都插一条新消息，
-         * 表现就是铃铛未读数一路狂涨、列表里全是「有 N 台车辆处于维保中」。
-         */
         AlertTypeMaintenance => (AlertTypeMaintenance, GlobalRefId),
         "profile-incomplete" => ("profile_incomplete", GlobalRefId),
         "maintain-due" => ("maintain_due", GlobalRefId),
@@ -443,18 +380,15 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return i > 0 ? (id[..i], id[(i + 1)..]) : (id, "");
     }
 
-    ///<summary>实时计算通知条目（不含已读状态，已读由 MessageService 读表时合并）</summary>
     private async Task<List<NotificationDto>> BuildNotifications()
     {
         var now = AppClock.Now;
         var list = new List<NotificationDto>();
 
-        //订单类预警：逾期/即将到期/待支付
         list.AddRange(await BuildOverdueNotificationsAsync(now));
         list.AddRange(await BuildExpiringNotificationsAsync(now));
         list.AddRange(await BuildPendingNotificationsAsync());
 
-        //存量类预警：维保中车辆/资料待完善/保养到期
         var maintaining = await BuildMaintainingNotificationAsync(now);
         if (maintaining != null) list.Add(maintaining);
         var incomplete = await BuildIncompleteProfileNotificationAsync(now);
@@ -462,14 +396,11 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         var maintainDue = await BuildMaintenanceDueNotificationAsync(now);
         if (maintainDue != null) list.Add(maintainDue);
 
-        //按时间倒序（稳定排序）：同一时刻的多条预警保持上面的插入顺序，拆分前后前端铃铛里的排列完全一致
         return [.. list.OrderByDescending(n => n.Time)];
     }
 
-    ///<summary>1. 逾期未归还：取最紧急的 20 单，按到期时间升序</summary>
     private async Task<List<NotificationDto>> BuildOverdueNotificationsAsync(DateTime now)
     {
-        //联表与到期字段都在订单总览视图里，不再 Include 客户/车辆整实体
         var overdue = await _db.OrderOverviews.AsNoTracking()
             .Where(o => o.LeaseEnd < now && o.OrderStatus != "已完结" && o.OrderStatus != "已取消")
             .OrderBy(o => o.LeaseEnd)
@@ -494,11 +425,10 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return list;
     }
 
-    ///<summary>逾期时长文案：满一天按「X 天 Y 小时」、不足一天按小时、再不足按分钟</summary>
     private static string DescribeOverdueSpan(TimeSpan span)
     {
-        var fullDays = (int)span.TotalDays;//满 24 小时才算一天
-        var restHours = span.Hours;//不足一天的零头
+        var fullDays = (int)span.TotalDays;
+        var restHours = span.Hours;
         return fullDays switch
         {
             > 0 when restHours > 0 => $"{fullDays} 天 {restHours} 小时",
@@ -508,7 +438,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
     }
 
-    ///<summary>2. 24 小时内到期</summary>
     private async Task<List<NotificationDto>> BuildExpiringNotificationsAsync(DateTime now)
     {
         var soon = now.AddHours(24);
@@ -536,7 +465,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return list;
     }
 
-    ///<summary>3. 待支付订单：按下单时间倒序</summary>
     private async Task<List<NotificationDto>> BuildPendingNotificationsAsync()
     {
         var pending = await _db.OrderOverviews.AsNoTracking()
@@ -563,7 +491,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return list;
     }
 
-    ///<summary>4. 维保中车辆：全店聚合成一条，无维保车时不出条目</summary>
     private async Task<NotificationDto?> BuildMaintainingNotificationAsync(DateTime now)
     {
         var maintaining = await _db.Vehicles.AsNoTracking()
@@ -586,7 +513,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
     }
 
-    ///<summary>5. 客户资料待完善（身份证号/手机号未采集）</summary>
     private async Task<NotificationDto?> BuildIncompleteProfileNotificationAsync(DateTime now)
     {
         var incompleteCount = await _db.Customers.CountAsync(c => c.IdCard == null || c.IdCard == "" || c.ContactPhone == null || c.ContactPhone == "");
@@ -604,7 +530,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
     }
 
-    ///<summary>6. 保养提醒：周期与到期判定由 v_vehicle_maintenance_due 在库内算好</summary>
     private async Task<NotificationDto?> BuildMaintenanceDueNotificationAsync(DateTime now)
     {
         var maintainCycleDays = ConfigValue.Int(await _db.SystemConfigs.ToListAsync(), "maintain_cycle_days", 90);
@@ -626,7 +551,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
     }
 
-    ///<summary>保养到期车辆清单：基准时间、周期与到期标志全部由数据库视图计算</summary>
     private async Task<List<(string VehicleNo, int Days)>> GetMaintenanceDueAsync()
     {
         var due = await _db.VehicleMaintenanceDues.AsNoTracking()
@@ -638,21 +562,15 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return due.Select(v => (v.VehicleNo, v.Days ?? 0)).ToList();
     }
 
-    //车辆运营统计/维保费用统计
-
-    ///<summary>车辆运营统计</summary>
     public async Task<VehicleStatDto> GetVehicleStatsAsync(DateTime? from, DateTime? to, string? keyword, string? status)
     {
         var (rangeFrom, rangeTo, hasRange) = ResolveDateRange(from, to);
 
-        //三张表各按区间取一次数，再在内存里按车辆拼起来
         var usage = await AggregateOrderUsageAsync(rangeFrom, rangeTo, hasRange);
         var revenue = await AggregateRevenueByVehicleAsync(rangeFrom, rangeTo, hasRange, usage.OrderVehicle);
         var maint = await AggregateMaintenanceByVehicleAsync(rangeFrom, rangeTo, hasRange);
 
-        //先铺满全部车辆再筛选：区间内没出过车的车也要留在列表里（IdleVehicles 靠它统计）
         var rows = FilterVehicleStatRows(await BuildVehicleStatRowsAsync(usage, revenue, maint), keyword, status)
-            //营收高的排前面
             .OrderByDescending(r => r.Revenue).ThenBy(r => r.VehicleNo)
             .ToList();
 
@@ -670,7 +588,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
     }
 
-    ///<summary>订单侧聚合：每车的订单数/累计租赁小时/最近一次起租，并顺带产出「订单号 → 车辆」映射</summary>
     private async Task<(Dictionary<int, int> OrderCount, Dictionary<int, decimal> Hours, Dictionary<int, DateTime> LastRent, Dictionary<int, int> OrderVehicle)> AggregateOrderUsageAsync(
         DateTime? rangeFrom, DateTime? rangeTo, bool hasRange)
     {
@@ -688,12 +605,10 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             if (!lastRent.TryGetValue(o.VehicleId, out var t) || o.LeaseStart > t) lastRent[o.VehicleId] = o.LeaseStart;
         }
 
-        //营收按「订单所租车辆」归属：一笔流水挂的是订单，车辆要经订单一跳才能对上
         var orderVehicle = orders.ToDictionary(o => o.OrderId, o => o.VehicleId);
         return (orderCount, hours, lastRent, orderVehicle);
     }
 
-    ///<summary>营收按车辆归集：流水挂的是订单号，先用订单映射换到车辆</summary>
     private async Task<Dictionary<int, decimal>> AggregateRevenueByVehicleAsync(DateTime? rangeFrom, DateTime? rangeTo, bool hasRange, Dictionary<int, int> orderVehicle)
     {
         var payQ = _db.PaymentRecords.AsNoTracking().Where(p => PayStatuses.MoneyArrived.Contains(p.PayStatus) && p.PayTime.HasValue);
@@ -708,7 +623,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return revenue;
     }
 
-    ///<summary>维保按车辆归集：次数统计全部工单（含未完工），费用只累计「已完成」</summary>
     private async Task<(Dictionary<int, int> Count, Dictionary<int, decimal> Fee)> AggregateMaintenanceByVehicleAsync(DateTime? rangeFrom, DateTime? rangeTo, bool hasRange)
     {
         var maintQ = _db.MaintenanceOrders.AsNoTracking().AsQueryable();
@@ -725,7 +639,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return (maintCount, maintFee);
     }
 
-    ///<summary>把四份内存聚合铺成「每车一行」</summary>
     private async Task<List<VehicleStatRowDto>> BuildVehicleStatRowsAsync(
         (Dictionary<int, int> OrderCount, Dictionary<int, decimal> Hours, Dictionary<int, DateTime> LastRent, Dictionary<int, int> OrderVehicle) usage,
         Dictionary<int, decimal> revenue,
@@ -749,7 +662,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             .ToList();
     }
 
-    ///<summary>筛选条件都是「空即不过滤」：状态精确匹配，关键字命中车号或品牌（忽略大小写）</summary>
     private static IEnumerable<VehicleStatRowDto> FilterVehicleStatRows(IEnumerable<VehicleStatRowDto> rows, string? keyword, string? status) =>
         rows.Where(r => string.IsNullOrWhiteSpace(status) || r.VehicleStatus == status)
             .Where(r => MatchesVehicleKeyword(r, keyword));
@@ -762,16 +674,13 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             || (row.Brand != null && row.Brand.Contains(k, StringComparison.OrdinalIgnoreCase));
     }
 
-    ///<summary>维保费用统计</summary>
     public async Task<MaintenanceStatDto> GetMaintenanceStatsAsync(DateTime? from, DateTime? to)
     {
         var (rangeFrom, rangeTo, hasRange) = ResolveDateRange(from, to);
         var rows = await LoadMaintenanceOrdersAsync(rangeFrom, rangeTo, hasRange);
 
-        //按月在区间内铺满
         var monthly = SeedMonthlyBuckets(hasRange, rangeFrom, rangeTo);
 
-        //总额与月度桶同一遍遍历同时累加，两者必然同源，不会出现「总额」与「折线求和」对不上
         var totalFee = AccumulateMonthlyFee(rows, monthly);
 
         var faultTypes = BuildFaultTypeStats(rows);
@@ -790,13 +699,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         };
     }
 
-    ///<summary>
-    /// 损坏赔付 vs 维修成本（按月）。
-    ///
-    /// 赔付口径：区间内 <c>damage_fee &gt; 0</c> 的结算单；
-    /// 成本口径：区间内**已完工**的「归还损坏」工单的实际维修费（按完工时间归属）。
-    /// 为什么按完工时间而不是开单时间：钱是在修完那一刻花的，与服务费入账同月才便于对照。
-    /// </summary>
     public async Task<DamageCostDto> GetDamageCostAsync(DateTime? from, DateTime? to)
     {
         var (rangeFrom, rangeTo, hasRange) = ResolveDateRange(from, to);
@@ -810,7 +712,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         if (hasRange) costQ = costQ.Where(m => m.FinishTime >= rangeFrom && m.FinishTime < rangeTo);
         var costRows = await costQ.Select(m => new { m.FinishTime, m.MaintainFee }).ToListAsync();
 
-        //按月合并两条序列：先各自聚到字典，再按月份并集铺平，缺月补 0
         var incomeByMonth = incomeRows
             .GroupBy(r => r.SettleTime.ToString("yyyy-MM"))
             .ToDictionary(g => g.Key, g => Math.Round(g.Sum(x => x.DamageFee), 2));
@@ -838,13 +739,11 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             RepairCost = cost,
             RepairOrderCount = costRows.Count,
             Gap = Math.Round(income - cost, 2),
-            //没有维修支出时覆盖率记 100（没有成本就没有缺口），避免除以 0 与"无穷大"两个坑
             Coverage = cost > 0 ? Math.Round(income / cost * 100, 1) : 100m,
             Monthly = monthly
         };
     }
 
-    ///<summary>取区间内的维保工单（带车辆）</summary>
     private async Task<List<MaintenanceOrder>> LoadMaintenanceOrdersAsync(DateTime? rangeFrom, DateTime? rangeTo, bool hasRange)
     {
         var q = _db.MaintenanceOrders.AsNoTracking().AsQueryable();
@@ -852,7 +751,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return await q.Include(m => m.Vehicle).ToListAsync();
     }
 
-    ///<summary>把区间内每个自然月先放一个 0 桶：折线图要的是连续月份，缺月不能被相邻两点直接连起来</summary>
     private static Dictionary<string, decimal> SeedMonthlyBuckets(bool hasRange, DateTime? rangeFrom, DateTime? rangeTo)
     {
         var monthly = new Dictionary<string, decimal>();
@@ -865,7 +763,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return monthly;
     }
 
-    ///<summary>累加已完工工单费用到总额与月度桶，返回四舍五入到分的总额</summary>
     private static decimal AccumulateMonthlyFee(List<MaintenanceOrder> rows, Dictionary<string, decimal> monthly)
     {
         var totalFee = 0m;
@@ -880,7 +777,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         return Math.Round(totalFee, 2);
     }
 
-    ///<summary>故障类型分布</summary>
     private static List<FaultTypeStatDto> BuildFaultTypeStats(List<MaintenanceOrder> rows) =>
         rows.GroupBy(r => string.IsNullOrWhiteSpace(r.FaultType) ? "未归类" : r.FaultType)
             .Select(g => new FaultTypeStatDto
@@ -892,14 +788,12 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             .OrderByDescending(x => x.Fee).ThenBy(x => x.FaultType)
             .ToList();
 
-    ///<summary>占比=该项已完工费用/全区间已完工费用</summary>
     private static void ApplyFaultTypeShare(List<FaultTypeStatDto> faultTypes, decimal totalFee)
     {
         foreach (var f in faultTypes)
             f.Share = totalFee == 0m ? 0m : Math.Round(f.Fee * 100m / totalFee, 1);
     }
 
-    ///<summary>单台车辆维保费用排行</summary>
     private static List<MaintenanceRankDto> BuildTopMaintenanceVehicles(List<MaintenanceOrder> rows) =>
         rows.GroupBy(r => new { r.VehicleId, VehicleNo = r.Vehicle?.VehicleNo ?? "", Brand = BrandOf(r.Vehicle) })
             .Select(g => new MaintenanceRankDto
@@ -914,10 +808,8 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
             .Take(10)
             .ToList();
 
-    ///<summary>取车辆品牌</summary>
     private static string? BrandOf(Vehicle? vehicle) => vehicle?.Brand;
 
-    ///<summary>按天铺满营收/订单趋势：两条 GROUP BY 查询覆盖整个区间</summary>
     private async Task FillDailyTrendAsync(DateTime start, DateTime end, Dictionary<string, decimal> revenue, Dictionary<string, int> orders)
     {
         var revenueRows = await _db.PaymentRecords.Where(p => PayStatuses.MoneyArrived.Contains(p.PayStatus) && p.PayTime.HasValue && p.PayTime >= start && p.PayTime < end).GroupBy(p => p.PayTime!.Value.Date).Select(g => new { Day = g.Key, Total = g.Sum(x => x.PayAmount - x.RefundAmount) }).ToListAsync();
@@ -935,7 +827,6 @@ public class ReportService(AppDbContext db, MessageService messages) : INotifica
         }
     }
 
-    ///<summary>按月铺满趋势（长区间用）</summary>
     private async Task FillMonthlyTrendAsync(DateTime start, DateTime end, Dictionary<string, decimal> revenue, Dictionary<string, int> orders)
     {
         var revenueRows = await _db.PaymentRecords.Where(p => PayStatuses.MoneyArrived.Contains(p.PayStatus) && p.PayTime.HasValue && p.PayTime >= start && p.PayTime < end).GroupBy(p => new { p.PayTime!.Value.Year, p.PayTime.Value.Month }).Select(g => new { g.Key.Year, g.Key.Month, Total = g.Sum(x => x.PayAmount - x.RefundAmount) }).ToListAsync();

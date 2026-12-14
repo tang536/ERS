@@ -7,10 +7,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-/// <summary>
-/// 运营中心：把分散在订单、支付、维保、券、合同里的待办收成一张列表，
-/// 同时承载审批、发票、预防保养三个轻量工作流。页面只保留一个入口，避免侧边栏膨胀。
-/// </summary>
 public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, PaymentService payments)
 {
     private readonly AppDbContext _db = db;
@@ -19,14 +15,11 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
 
     private const int PendingPayMinutes = 15;
 
-    // ── 待办 ──────────────────────────────────────────────
-
     public async Task<OpsTaskSummaryDto> GetTasksAsync()
     {
         var now = AppClock.Now;
         var items = new List<OpsTaskDto>();
 
-        // 超时未支付：待支付且创建超过 15 分钟，直接给出回收入口
         var pending = await (from o in _db.RentalOrders.AsNoTracking()
                              join c in _db.Customers.AsNoTracking() on o.CustomerId equals c.CustomerId into customers
                              from c in customers.DefaultIfEmpty()
@@ -45,7 +38,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
             });
         }
 
-        // 逾期未还：租赁中且已过租期
         var overdue = await (from o in _db.RentalOrders.AsNoTracking()
                              join c in _db.Customers.AsNoTracking() on o.CustomerId equals c.CustomerId into customers
                              from c in customers.DefaultIfEmpty()
@@ -65,7 +57,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
             });
         }
 
-        // 未收清补缴：补缴单仍待支付
         var supplements = await _db.PaymentRecords.AsNoTracking()
             .Where(p => p.BizType == "supplement" && p.PayStatus == "待支付")
             .OrderByDescending(p => p.PayId).Take(50).ToListAsync();
@@ -80,7 +71,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
             });
         }
 
-        // 待审批金额
         var approvals = await _db.OpsApprovals.AsNoTracking()
             .Where(a => a.Status == OpsApproval.StatusPending)
             .OrderByDescending(a => a.CreateTime).Take(50).ToListAsync();
@@ -95,7 +85,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
             });
         }
 
-        // 待处理维保工单
         var workOrders = await (from m in _db.MaintenanceOrders.AsNoTracking()
                                 join v in _db.Vehicles.AsNoTracking() on m.VehicleId equals v.VehicleId into vehicles
                                 from v in vehicles.DefaultIfEmpty()
@@ -113,7 +102,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
             });
         }
 
-        // 预防保养到期
         var plans = await LoadPlansAsync();
         foreach (var p in plans.Where(p => p.Due))
         {
@@ -125,7 +113,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
             });
         }
 
-        // 低库存增值服务
         var lowStock = await _db.AddonItems.AsNoTracking()
             .Where(a => a.Status == "启用" && a.StockQty >= 0 && a.LowStockThreshold > 0 && a.StockQty <= a.LowStockThreshold)
             .OrderBy(a => a.StockQty).Take(30).ToListAsync();
@@ -139,7 +126,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
             });
         }
 
-        // 待开票
         var invoices = await _db.OpsInvoices.AsNoTracking()
             .Where(i => i.Status == OpsInvoice.StatusPending)
             .OrderByDescending(i => i.CreateTime).Take(30).ToListAsync();
@@ -165,8 +151,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
         };
     }
 
-    // ── 审批 ──────────────────────────────────────────────
-
     public async Task<List<OpsApprovalDto>> ListApprovalsAsync(string? status = null)
     {
         var q = _db.OpsApprovals.AsNoTracking().AsQueryable();
@@ -188,8 +172,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
     public async Task<OpsApprovalDto> DecideApprovalAsync(int id, OpsApprovalDecisionInput input, int userId)
     {
         var approval = await _db.OpsApprovals.FindAsync(id) ?? throw new BusinessException("审批单不存在");
-        // 审批通过即执行资金动作：refType=payment 时按支付流水原路退款。
-        // 退款失败不落审批结果，避免出现「审批已通过但钱没退」的悬空状态。
         if (input.Approve && approval.RefType == "payment" && int.TryParse(approval.RefId, out var payId))
         {
             var refund = await _payments.Refund(payId, approval.Amount, approval.Reason);
@@ -199,8 +181,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
         await _db.SaveChangesAsync();
         return ToApprovalDto(approval);
     }
-
-    // ── 发票 ──────────────────────────────────────────────
 
     public async Task<List<OpsInvoiceDto>> ListInvoicesAsync(string? status = null)
     {
@@ -257,8 +237,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
         await _db.SaveChangesAsync();
         return (await ListInvoicesAsync()).First(x => x.InvoiceId == id);
     }
-
-    // ── 预防保养 ──────────────────────────────────────────
 
     public async Task<List<MaintenancePlanDto>> ListPlansAsync()
     {
@@ -327,8 +305,6 @@ public class OpsCenterService(AppDbContext db, MaintenanceService maintenance, P
         await _db.SaveChangesAsync();
         return order.WorkOrderNo;
     }
-
-    // ── 合同存证 ──────────────────────────────────────────
 
     public async Task<List<ContractEvidenceDto>> ListContractsAsync(string? keyword = null)
     {

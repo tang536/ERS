@@ -4,10 +4,6 @@ using ERental.Data;
 
 namespace ERental.Models;
 
-///<summary>
-/// 订单变更单：记录换车 / 改期的前后快照与差价。
-/// 变更不覆盖原订单的历史，而是留一行「谁在什么时候把哪台车换成了哪台车」。
-///</summary>
 [Table("order_change")]
 public class OrderChange
 {
@@ -52,7 +48,6 @@ public class OrderChange
     [Column("new_rent", TypeName = "decimal(10,2)")]
     public decimal NewRent { get; private set; }
 
-    ///<summary>差价：正数需补缴、负数需退款</summary>
     [Column("diff_amount", TypeName = "decimal(10,2)")]
     public decimal DiffAmount { get; private set; }
 
@@ -66,7 +61,6 @@ public class OrderChange
     [Column("create_time")]
     public DateTime CreateTime { get; init; } = AppClock.Now;
 
-    ///<summary>换车变更</summary>
     public static OrderChange ForVehicle(int orderId, int oldVehicleId, int newVehicleId,
         decimal oldRent, decimal newRent, string? reason, int? operatorId) => new()
         {
@@ -81,7 +75,6 @@ public class OrderChange
             OperatorId = operatorId,
         };
 
-    ///<summary>改期变更</summary>
     public static OrderChange ForSchedule(int orderId, DateTime oldStart, DateTime oldEnd,
         DateTime newStart, DateTime newEnd, decimal oldRent, decimal newRent, string? reason, int? operatorId) => new()
         {

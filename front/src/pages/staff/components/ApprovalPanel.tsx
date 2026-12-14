@@ -17,10 +17,6 @@ interface Approval {
   approveNote?: string | null
 }
 
-/**
- * 金额审批：只处理“减免 / 退款 / 赔偿”这类需要管理员点头的单据。
- * 挂在运营配置的第三个页签里，不新开侧边栏，避免和日常业务菜单抢位置。
- */
 export default function ApprovalPanel() {
   const { toast, confirm, prompt } = useUI()
   const [list, setList] = useState<Approval[]>([])

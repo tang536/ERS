@@ -2,12 +2,9 @@ using System.Text.Json.Serialization;
 
 namespace ERental.DTOs;
 
-/// <summary>运营中心待办：所有异常、催收、退款、审批、保养共用一条展示结构，前端只渲一张列表。</summary>
 public class OpsTaskDto
 {
-    /// <summary>分类：payment / supplement / overdue / approval / maintenance / stock / invoice</summary>
     public string Kind { get; init; } = string.Empty;
-    /// <summary>严重程度：danger / warning / info</summary>
     public string Severity { get; init; } = "info";
     public string Title { get; init; } = string.Empty;
     public string Subtitle { get; init; } = string.Empty;
@@ -15,7 +12,6 @@ public class OpsTaskDto
     public int? OrderId { get; init; }
     public string? OrderNo { get; init; }
     public string? RefId { get; init; }
-    /// <summary>建议跳转的前端路径；没有就留空</summary>
     public string? Link { get; init; }
     public DateTime? DueTime { get; init; }
     public DateTime CreateTime { get; init; }

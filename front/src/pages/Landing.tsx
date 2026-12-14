@@ -10,41 +10,22 @@ import { authApi } from '@/api'
 import { ROUTE_ROLES } from '@/permissions'
 import { GITHUB_URL } from '@/utils/links'
 
-/**
- * 首页（同时充当登录入口）。
- *
- * 原来的首屏是一张大字 + 两个按钮，登录页则是另一个独立路由 —— 用户得先看完宣传再点进去。
- * 现在把两件事合并：首屏左右两辆车分别代表顾客与门店员工（抽象造型，只作为身份入口），
- * 选中哪一侧，中央就展开哪一面的卡片：顾客登录 / 顾客注册 / 员工登录。
- * 三张卡面尺寸完全一致，来回切换页面不会起伏。
- * 配色走系统主题（浅底 + 白卡 + 品牌红），与登录页、工作台保持同一套视觉语言。
- */
 export default function Landing() {
   const [params] = useSearchParams()
   const location = useLocation()
   const stageWrapRef = useRef<HTMLDivElement>(null)
 
   const [mode, setMode] = useState<StageMode>('none')
-  /** 是否允许登录表单自动聚焦（只在用户主动点火 / 深链进来时为 true，避免首屏被抢焦点） */
   const [autoFocus, setAutoFocus] = useState(false)
   const [scrolled, setScrolled] = useState(false)
-  /** 站点名称：取自后端公开配置 site.name，取不到就用本地默认名 */
   const [siteName, setSiteName] = useState('途电驿站')
-  /** 首页试算用到的三项公开计价配置：日租金、押金、超时倍数 */
   const [pricing, setPricing] = useState<DemoPricing>({
     dailyRent: 30,
     deposit: 500,
     overdueMultiplier: 1.5,
   })
-  /**
-   * 允许出现在首屏的登录身份，取自系统配置项 login.modes（默认 "staff,customer"）。
-   * 门店若只对顾客开放自助端（或反过来只留员工入口），对应的车、卡片与按钮就不再出现；
-   * 配置值非法或解析为空时回退到「两种都开放」，不让一处误填把登录入口整个关掉。
-   */
   const [allowedModes, setAllowedModes] = useState<LoginSide[]>(['customer', 'staff'])
 
-  // 打开登录页 = 向后端要一次公开配置（站点名 / 可用登录方式 / 主题选项）。
-  // 这个请求匿名可发，拿不到也不影响页面可用：失败就保持本地默认值，不弹错、不阻塞渲染。
   useEffect(() => {
     let alive = true
     authApi
@@ -54,17 +35,14 @@ export default function Landing() {
         const name = data['site.name']
         if (alive && typeof name === 'string' && name.trim()) setSiteName(name.trim())
 
-        // login.modes：形如 "staff,customer"，只认这两个合法身份
         const modes = String(data['login.modes'] ?? '')
           .split(',')
           .map((s: string) => s.trim().toLowerCase())
           .filter((s: string): s is LoginSide => s === 'customer' || s === 'staff')
         if (alive && modes.length) setAllowedModes(Array.from(new Set(modes)) as LoginSide[])
 
-        // theme.options：交给 useTheme 决定切换按钮是否出现、当前偏好是否越界
         setThemeOptions(data['theme.options'])
 
-        // 计价三项：与后端的公开配置同一套回退值，非法数值不覆盖默认
         const dailyRent = Number(data['daily_rent'])
         const deposit = Number(data['deposit'])
         const multiplier = Number(data['overdue_multiplier'])
@@ -77,16 +55,12 @@ export default function Landing() {
         }
       })
       .catch(() => {
-        /* 公开配置拿不到不提示：登录页必须永远能显示出来 */
       })
     return () => {
       alive = false
     }
   }, [])
 
-  // 路由守卫把未登录的访问转到 /login 时会带上 state.from（原目标路径）。
-  // 来源是员工路由（已登记权限且不含顾客角色）时，自动点亮员工登录卡——
-  // 否则用户访问 /dashboard 等地址只会看到默认的顾客视角落地页。
   const fromPath = (location.state as { from?: string } | null)?.from
   const fromRoles = fromPath ? ROUTE_ROLES[fromPath] : undefined
   const fromStaffRoute = !!fromRoles && !fromRoles.includes(ROLE.CUSTOMER)
@@ -104,7 +78,6 @@ export default function Landing() {
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
-  // 深链（/login?as=staff）：稍等一下再点火，让「光束扫过来」的动画能被看见
   useEffect(() => {
     if (deepLink === 'none') return
     const t = window.setTimeout(() => {
@@ -124,7 +97,6 @@ export default function Landing() {
     setAutoFocus(false)
   }, [])
 
-  /** 顶部导航点击：顺带把舞台滚进视野，省得用户以为按钮没反应 */
   const igniteAndFocusStage = useCallback(
     (face: StageFace) => {
       ignite(face)
@@ -133,10 +105,6 @@ export default function Landing() {
     [ignite]
   )
 
-  /**
-   * 系统能力：写成「系统里真实存在的规则」，不再用六张图标卡把功能名词铺一遍。
-   * 每条都能在代码或数据库对象里找到对应实现，用户读完知道系统到底怎么做事。
-   */
   const capabilities: { title: string; desc: string }[] = [
     { title: '一笔订单一条状态链', desc: '待支付 → 已支付 → 租赁中 → 已完结 / 已取消，五个合法状态由数据库触发器兜底，跳过中间态会被直接拒绝。' },
     { title: '一车只能租给一个人', desc: '开单事务里先原子占车再写订单：并发请求同时下单，只有一笔能把车辆从「空闲」改成「在租」。' },
@@ -148,7 +116,7 @@ export default function Landing() {
 
   return (
     <div className="landing-page">
-      {/* ── 顶部导航：白底毛玻璃，与系统内部的 .header 同一套语言 ── */}
+      {}
       <header className={`landing-nav ${scrolled ? 'is-scrolled' : ''}`}>
         <div className="landing-nav-inner">
           <div className="landing-logo">
@@ -165,11 +133,11 @@ export default function Landing() {
             <a href="#features" className="landing-nav-link">系统规则</a>
           </nav>
           <div className="landing-nav-actions">
-            {/* 深浅主题切换：与系统内顶栏同一套 sun/moon，偏好共用 localStorage。
-                theme.options 只允许一种主题时整颗按钮隐藏（配置即界面，不留能点却无效的入口）。 */}
-            {/* 界面主题：与系统顶栏共用同一份偏好；只允许一种主题时按钮自动隐藏 */}
+            {
+}
+            {}
             <ThemeMenu variant="landing" />
-            {/* GitHub 直达：与系统顶栏共用 utils/links.ts 里的同一个地址 */}
+            {}
             <a
               className="landing-theme-btn"
               href={GITHUB_URL}
@@ -184,7 +152,7 @@ export default function Landing() {
         </div>
       </header>
 
-      {/* ── 首屏：车行门口，两辆车相对而立 ── */}
+      {}
       <section className="hero">
         <div className="hero-inner">
           <div className="hero-copy">
@@ -217,10 +185,10 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* ── 交互演示：把一笔订单真的算一遍、走一遍 ── */}
+      {}
       <RentDemo pricing={pricing} onTry={() => igniteAndFocusStage('customer')} />
 
-      {/* ── 系统规则：六条能在代码/数据库里找到对应实现的约束 ── */}
+      {}
       <section className="landing-rules" id="features">
         <div className="rules-head">
           <h2>系统里真实存在的六条规则</h2>
@@ -240,7 +208,7 @@ export default function Landing() {
         </p>
       </section>
 
-      {/* ── 底部 CTA ── */}
+      {}
       <section className="landing-cta">
         <h2>还没开始用车？</h2>
         <p>顾客注册后即可在线选车下单；门店账号由管理员在后台开通。</p>

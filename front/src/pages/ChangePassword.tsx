@@ -5,13 +5,6 @@ import { clearAuth, useAuth } from '@/hooks/useAuth'
 import { useUI } from '@/components/UIProvider'
 import Icon from '@/components/Icon'
 
-/**
- * 员工临时密码强制改密页。
- *
- * 管理员在账号管理里生成一次性临时密码后，登录响应会带 mustChangePassword=true；
- * 路由守卫把员工锁在本页，后端 JWT 也带 must_change 声明，改密前只放行本接口与退出登录。
- * 改密成功后后端吊销全部会话，前端清登录态回到登录页，避免旧令牌继续可用。
- */
 export default function ChangePassword() {
   const { user } = useAuth()
   const { toast } = useUI()

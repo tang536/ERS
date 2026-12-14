@@ -7,7 +7,6 @@ namespace ERental.Models;
 [Table("maintenance_order")]
 public class MaintenanceOrder
 {
-    //三个状态值各只出现一次
     private const string StatusCompleted = "已完成";
     private const string StatusWithdrawn = "已撤回";
 
@@ -46,7 +45,6 @@ public class MaintenanceOrder
     [Column("fault_description")]
     public string? FaultDescription { get; private set; }
 
-    ///<summary>故障现场照片的相对访问路径（多张以英文逗号分隔）</summary>
     [MaxLength(500)]
     [Column("fault_image")]
     public string? FaultImage { get; private set; }
@@ -54,7 +52,6 @@ public class MaintenanceOrder
     [Column("operator_id")]
     public int? OperatorId { get; private set; }
 
-    ///<summary>上报故障并开工单：工单号由服务层按当日流水生成</summary>
     public static MaintenanceOrder Report(string workOrderNo, int vehicleId, string? faultType,
         string? faultDescription, string? faultImage, int? operatorId)
     {
@@ -74,7 +71,6 @@ public class MaintenanceOrder
         };
     }
 
-    ///<summary>完工：写维修费与完工时间并置「已完成」</summary>
     public void Complete(decimal maintainFee, DateTime finishTime)
     {
         if (Status == StatusWithdrawn) throw new BusinessException("该工单已撤回，不能再完工");
@@ -86,7 +82,6 @@ public class MaintenanceOrder
         Status = StatusCompleted;
     }
 
-    ///<summary>撤回工单：终态「已撤回」，车辆是否放回空闲由服务层按同车其它工单判定</summary>
     public void Withdraw()
     {
         if (Status == StatusCompleted) throw new BusinessException("已完成的工单不可撤回");

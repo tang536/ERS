@@ -42,21 +42,17 @@ public class CarCheckList
     [Column("operator_id")]
     public int? OperatorId { get; private set; }
 
-    ///<summary>盘点人（谁到场核对，用于责任追溯）</summary>
     [ForeignKey("OperatorId")]
     public SystemUser? Operator { get; init; }
 
-    ///<summary>所属盘点报表</summary>
     [Column("report_id")]
     public int? ReportId { get; private set; }
 
     [ForeignKey("ReportId")]
     public CheckReport? Report { get; init; }
 
-    ///<summary>归入某份盘点报表</summary>
     public void AttachToReport(int reportId) => ReportId = reportId;
 
-    ///<summary>盘点明细：实际状态与系统状态必须来自同一套合法状态，差异说明长度在实体内收口</summary>
     public static CarCheckList Create(string checkNo, DateTime checkDate, int vehicleId, string systemStatus, string actualStatus, string? differenceDesc, int? operatorId)
     {
         if (string.IsNullOrWhiteSpace(checkNo)) throw new BusinessException("盘点单号不能为空");

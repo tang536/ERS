@@ -10,10 +10,6 @@ interface Props {
   onCreated?: () => void
 }
 
-/**
- * 开票申请：只从订单详情进入，避免在结算列表里再加一排按钮。
- * 金额默认带出订单实收/预估租金，可改；税号、邮箱由顾客提供。
- */
 export default function InvoiceModal({ order, onClose, onCreated }: Props) {
   const { toast } = useUI()
   const [form, setForm] = useState({

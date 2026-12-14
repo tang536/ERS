@@ -5,19 +5,8 @@ import { vehicleApi } from '@/api'
 import type { BatchVehicleUpdatePayload } from '@/types'
 import Icon from '@/components/Icon'
 
-/** 批量编辑：仅覆盖被勾选的字段，未勾选保持原值，避免误伤 */
 const SELECTABLE_STATUSES = ['空闲', '维保', '报废']
 
-/**
- * 批量编辑车辆弹窗。
- *
- * 交互：先勾选「要更新的字段」（状态 / 日租金 / 押金 / 品牌），再填对应的值；
- * 只有勾选的字段才会写入所选车辆，其余字段保持原值。
- *
- * 状态变更仍属关键操作（用况4 扩展用况3），需管理员密码二次校验——整批只弹一次密码框，
- * 通过后才提交；密码错误整批中止并提示。后端逐条套用业务规则（在租不可改、报废不可逆等），
- * 失败项单独点名，不影响其余车辆落库。
- */
 export default function BatchEditModal({ ids, onClose, onDone }: {
   ids: number[]
   onClose: () => void
@@ -46,7 +35,6 @@ export default function BatchEditModal({ ids, onClose, onDone }: {
     if (applyDeposit && deposit !== '' && Number(deposit) < 0) { toast('押金不能为负数', 'error'); return }
     if (applyBrand && !brand.trim()) { toast('品牌不能为空', 'error'); return }
 
-    // 状态变更：整批只校验一次管理员密码
     let pwd: string | undefined
     if (applyStatus) {
       const p = await prompt({
@@ -101,7 +89,7 @@ export default function BatchEditModal({ ids, onClose, onDone }: {
             已选 <strong>{ids.length}</strong> 辆车，仅勾选的字段会被更新，其余保持原值。
           </div>
 
-          {/* 状态 */}
+          {}
           <div className="batch-edit-row">
             <label className="batch-apply">
               <input type="checkbox" checked={applyStatus} onChange={e => setApplyStatus(e.target.checked)} />
@@ -115,7 +103,7 @@ export default function BatchEditModal({ ids, onClose, onDone }: {
             {applyStatus && <span className="field-hint" style={{ margin: 0 }}>需管理员密码确认</span>}
           </div>
 
-          {/* 日租金 */}
+          {}
           <div className="batch-edit-row">
             <label className="batch-apply">
               <input type="checkbox" checked={applyDailyRent} onChange={e => setApplyDailyRent(e.target.checked)} />
@@ -131,7 +119,7 @@ export default function BatchEditModal({ ids, onClose, onDone }: {
             )}
           </div>
 
-          {/* 押金 */}
+          {}
           <div className="batch-edit-row">
             <label className="batch-apply">
               <input type="checkbox" checked={applyDeposit} onChange={e => setApplyDeposit(e.target.checked)} />
@@ -147,7 +135,7 @@ export default function BatchEditModal({ ids, onClose, onDone }: {
             )}
           </div>
 
-          {/* 品牌 */}
+          {}
           <div className="batch-edit-row">
             <label className="batch-apply">
               <input type="checkbox" checked={applyBrand} onChange={e => setApplyBrand(e.target.checked)} />

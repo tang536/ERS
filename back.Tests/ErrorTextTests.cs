@@ -2,13 +2,8 @@ using ERental.Services;
 
 namespace ERental.Tests;
 
-/// <summary>
-/// 异常翻译的口径：用户填错（唯一键冲突、字段超长）= 400；
-/// 连不上数据库/连接池耗尽/网络超时 = 500，不能伪装成「请检查填写内容」。
-/// </summary>
 public class ErrorTextTests
 {
-    /// <summary>只为命中按类型名识别的数据库异常分支，不需要真实驱动</summary>
     private sealed class MySqlException(string message) : Exception(message);
 
     [Theory]

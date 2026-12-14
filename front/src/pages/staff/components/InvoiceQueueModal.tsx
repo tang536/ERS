@@ -19,7 +19,6 @@ interface Invoice {
   remark?: string | null
 }
 
-/** 待开票队列：从归还结算标题栏进入，只给管理员 / 财务处理，不单独开菜单 */
 export default function InvoiceQueueModal({ onClose }: { onClose: () => void }) {
   const { toast, confirm, prompt } = useUI()
   const [list, setList] = useState<Invoice[]>([])

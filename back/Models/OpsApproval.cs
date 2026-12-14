@@ -5,10 +5,6 @@ using ERental.Services;
 
 namespace ERental.Models;
 
-/// <summary>
-/// 金额类操作审批：退款、免押、改价、损坏费减免等先落审批单，再执行资金动作。
-/// 这里不直接改支付流水，审批通过由业务人员在原页面执行，保证原有账务口径不变。
-/// </summary>
 [Table("ops_approval")]
 public class OpsApproval
 {

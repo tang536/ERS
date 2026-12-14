@@ -4,9 +4,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ERental.Tests;
 
-/// <summary>
-/// 备份密钥与 JWT 密钥解耦：Jwt:Key 变了，历史备份也必须还能解开。
-/// </summary>
 public class BackupKeyTests
 {
     private static BackupService Create(IConfiguration cfg)
@@ -42,7 +39,6 @@ public class BackupKeyTests
         var path = Path.Combine(dir, "backup.key");
         try
         {
-            //刻意不提供 Jwt:Key：旧实现会因此拒绝启动备份
             var cfg = Config(("Backup:KeyFile", path));
             var svc = Create(cfg);
 
@@ -51,7 +47,6 @@ public class BackupKeyTests
             Assert.True(File.Exists(path));
             Assert.Equal(first, BackupService.ParseKey(File.ReadAllText(path), path));
 
-            //再次读取必须稳定，不能每次生成新密钥（否则旧备份全废）
             Assert.Equal(first, svc.ResolveKey());
         }
         finally

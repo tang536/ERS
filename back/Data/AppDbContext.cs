@@ -26,7 +26,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<CheckReport> CheckReports => Set<CheckReport>();
     public DbSet<AppMessage> Messages => Set<AppMessage>();
 
-    //运营与顾客权益：券、增值服务、积分、交接班、订单变更、电子合同
     public DbSet<Coupon> Coupons => Set<Coupon>();
     public DbSet<CustomerCoupon> CustomerCoupons => Set<CustomerCoupon>();
     public DbSet<AddonItem> AddonItems => Set<AddonItem>();
@@ -36,12 +35,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<OrderChange> OrderChanges => Set<OrderChange>();
     public DbSet<Contract> Contracts => Set<Contract>();
 
-    //运营中心扩展：审批、发票、预防保养
     public DbSet<OpsApproval> OpsApprovals => Set<OpsApproval>();
     public DbSet<OpsInvoice> OpsInvoices => Set<OpsInvoice>();
     public DbSet<MaintenancePlan> MaintenancePlans => Set<MaintenancePlan>();
 
-    //第二批运营扩展：预约、还车、评价、客服、推荐、企业客户、门店、电池、保险/事故、成本、备件、定价、团购、API、GPS、通知、车损
     public DbSet<Store> Stores => Set<Store>();
     public DbSet<VehicleStore> VehicleStores => Set<VehicleStore>();
     public DbSet<Appointment> Appointments => Set<Appointment>();
@@ -63,7 +60,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<NotificationOutbox> NotificationOutbox => Set<NotificationOutbox>();
     public DbSet<DamageAssessment> DamageAssessments => Set<DamageAssessment>();
 
-    //数据库视图：只读查询模型，不参与建表
     public DbSet<OrderOverviewView> OrderOverviews => Set<OrderOverviewView>();
     public DbSet<SettlementBillView> SettlementBills => Set<SettlementBillView>();
     public DbSet<VehicleMaintenanceDueView> VehicleMaintenanceDues => Set<VehicleMaintenanceDueView>();
@@ -71,27 +67,22 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
-        //TPH继承：AdminUser/ReceptionUser/FinanceUser 都映射到 system_user 表
         modelBuilder.Entity<SystemUser>().HasDiscriminator<string>("user_type").HasValue<SystemUser>("staff").HasValue<AdminUser>("admin").HasValue<ReceptionUser>("reception").HasValue<FinanceUser>("finance");
 
-        //视图映射：HasNoKey 明确告诉 EF 这是只读结果集，EnsureCreated 不会尝试建表
         modelBuilder.Entity<OrderOverviewView>().HasNoKey().ToView("v_order_overview");
         modelBuilder.Entity<SettlementBillView>().HasNoKey().ToView("v_settlement_bill");
         modelBuilder.Entity<VehicleMaintenanceDueView>().HasNoKey().ToView("v_vehicle_maintenance_due");
 
-        //支付记录
         modelBuilder.Entity<PaymentRecord>(e =>
         {
             e.Property(p => p.BizType).IsRequired().HasDefaultValue("order");
             e.Property(p => p.OutTradeNo).IsRequired(false);
             e.HasIndex(p => new { p.OrderId, p.BizType, p.PayStatus }).HasDatabaseName("idx_pay_order_biz_status");
-            // 通道商户单号是回调查单的唯一锚点，必须唯一；NULL 允许重复（未走线上通道的记录）
             e.HasIndex(p => p.OutTradeNo).IsUnique().HasDatabaseName("uk_pay_out_trade_no");
         });
 
         modelBuilder.Entity<Coupon>(e =>
         {
-            // 兑换码是顾客领券的公开凭据，重复会让「按码找券」产生歧义
             e.HasIndex(c => c.RedeemCode).IsUnique().HasDatabaseName("uk_coupon_redeem_code");
         });
 
@@ -104,18 +95,13 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         {
             e.HasIndex(m => new { m.ReceiverType, m.ReceiverId, m.IsRead }).HasDatabaseName("idx_msg_receiver");
             e.HasIndex(m => new { m.ReceiverType, m.ReceiverId, m.RefType, m.RefId }).HasDatabaseName("uk_msg_biz").IsUnique();
-            // 接收人只用多态字段 receiver_type + receiver_id 表达；不再冗余两列互斥外键
         });
 
         modelBuilder.Entity<MemberRights>(e =>
         {
-            // 等级名是客户表外键的自然键，必须唯一
             e.HasIndex(r => r.MemberLevel).IsUnique().HasDatabaseName("uk_member_level");
         });
 
-        //角色-权限多对多（RBAC）：关系在代码层维护
-
-        //盘点：报表 1 — 0..* 明细
         modelBuilder.Entity<CheckReport>(e =>
         {
             e.HasMany(r => r.Details).WithOne(c => c.Report)
@@ -130,7 +116,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
                 .HasForeignKey(c => c.OperatorId).OnDelete(DeleteBehavior.SetNull);
         });
 
-        //客户 — 会员权益：以等级名作为自然外键，客户表不再冗余 member_rights_id
         modelBuilder.Entity<Customer>(e =>
         {
             e.HasOne(c => c.MemberRights).WithMany(r => r.Customers)
@@ -138,13 +123,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
                 .HasPrincipalKey(r => r.MemberLevel)
                 .OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(c => c.MemberLevel).HasDatabaseName("idx_customer_level");
-            // 空库由 EnsureCreated 建表时也要带上 schema.sql 里的 DEFAULT 1：
-            // 演示数据等直接写 SQL 的插入会省略 version，缺默认值会报 1364。
             e.Property(c => c.Version).HasDefaultValue(1);
             e.Property(c => c.Points).HasDefaultValue(0);
         });
 
-        //订单金额构成：老订单缺省为「无优惠、无增值服务」，结算口径保持不变
         modelBuilder.Entity<RentalOrder>(e =>
         {
             e.Property(o => o.DiscountAmount).HasDefaultValue(0m);
@@ -219,7 +201,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasOne(p => p.Vehicle).WithMany().HasForeignKey(p => p.VehicleId).OnDelete(DeleteBehavior.Cascade);
         });
 
-        // ── 第二批扩展表索引 ───────────────────────────────
         modelBuilder.Entity<VehicleStore>(e =>
             e.HasIndex(v => v.VehicleId).IsUnique().HasDatabaseName("uk_vehicle_store_vehicle"));
 
@@ -290,7 +271,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         modelBuilder.Entity<DamageAssessment>(e =>
             e.HasIndex(d => new { d.OrderId, d.CreateTime }).HasDatabaseName("idx_damage_order_time"));
 
-        //系统日志 — 操作人：日志只增不删，账号删除后置空 user_id，日志内容保留
         modelBuilder.Entity<SystemLog>(e =>
         {
             e.HasOne(l => l.Operator).WithMany()

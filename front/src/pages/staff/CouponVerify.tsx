@@ -6,16 +6,6 @@ import QrScanner from '@/components/QrScanner'
 import { fmtDT } from '@/utils/datetime'
 import type { CouponVerifyInfo } from '@/types'
 
-/**
- * 前台「优惠券核销」。
- *
- * 顾客在「我的优惠券」里出示二维码，码值就是 customer_coupon.code；
- * 扫码后先查（GET /coupon/verify）把券面与持券顾客一起带出来，人工核对无误再核销。
- * 刻意做成「先查后核销」两步：券一旦核销不可撤销，扫到就自动扣会误伤顾客。
- */
-
-/** 二维码前缀由顾客端拼接；后端也会剥一次，这里先剥保证手输/扫码两条路径一致。
- *  注意：动态令牌是 Base64Url，大小写敏感，不能像裸券码那样整体转大写。 */
 const QR_PREFIX = 'ERENTAL:COUPON:'
 const normalize = (raw: string) => {
   const t = (raw || '').trim()

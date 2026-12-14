@@ -2,16 +2,6 @@ import type { ReactNode } from 'react'
 import Icon from '@/components/Icon'
 import type { IconName } from '@/components/Icon'
 
-/**
- * 带浮动标签的输入框。
- *
- * 为什么不用「外置 label + placeholder」：
- * 占位文字在输入后立刻消失，用户改到一半就看不到这个框是账号还是密码；
- * 浮动标签把字段名留在框内，聚焦/有值时上浮到边框上方，视觉上也不额外占高度。
- *
- * 结构上 label 绝对定位在输入框内部，因此必须用 htmlFor 绑定 input id，
- * 点标签仍能聚焦到输入框，键盘与读屏也能正确关联。
- */
 export default function FloatingInput({
   id,
   label,

@@ -3,7 +3,6 @@ using ERental.Data;
 
 namespace ERental.Tests;
 
-/// <summary>objects.sql 拆分与对象清单的回归测试：安装器依赖这些约定</summary>
 public class SqlScriptTests
 {
     private const string ObjectsResource = "ERental.database.objects.sql";
@@ -49,11 +48,12 @@ public class SqlScriptTests
     {
         var statements = SqlScript.Split(LoadObjectsSql());
 
-        Assert.Equal(35, statements.Count);
+        Assert.Equal(57, statements.Count);
         Assert.Equal(3, statements.Count(s => s.Contains("CREATE OR REPLACE", StringComparison.Ordinal) && s.Contains(" VIEW ", StringComparison.Ordinal)));
-        Assert.Equal(3, statements.Count(s => s.Contains("CREATE FUNCTION", StringComparison.Ordinal)));
-        Assert.Equal(7, statements.Count(s => s.Contains("CREATE TRIGGER", StringComparison.Ordinal)));
+        Assert.Equal(4, statements.Count(s => s.Contains("CREATE FUNCTION", StringComparison.Ordinal)));
+        Assert.Equal(13, statements.Count(s => s.Contains("CREATE TRIGGER", StringComparison.Ordinal)));
         Assert.Equal(6, statements.Count(s => s.Contains("CREATE PROCEDURE", StringComparison.Ordinal)));
+        Assert.Equal(4, statements.Count(s => s.Contains("CREATE EVENT", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -70,6 +70,7 @@ public class SqlScriptTests
             "fn_effective_daily_rent",
             "fn_member_discount",
             "fn_billable_hours",
+            "fn_vehicle_has_active_order",
             "trg_order_status_transition",
             "trg_order_terminal_release",
             "trg_renewal_sync_lease",
@@ -77,16 +78,39 @@ public class SqlScriptTests
             "trg_payment_paid_update",
             "trg_message_receiver_insert",
             "trg_message_receiver_update",
+            "trg_order_values_insert",
+            "trg_payment_values_insert",
+            "trg_payment_values_update",
+            "trg_customer_coupon_insert",
+            "trg_customer_coupon_update",
+            "trg_shift_single_open",
             "sp_claim_vehicle",
             "sp_release_vehicle",
             "sp_cancel_order",
             "sp_cancel_pending_order",
             "sp_apply_renewal",
-            "sp_cancel_expired_pending_orders"
+            "sp_cancel_expired_pending_orders",
+            "ev_expire_benefits",
+            "ev_purge_stale_sessions",
+            "ev_purge_reconcile_logs",
+            "ev_purge_notification_outbox"
         ];
 
         foreach (var name in names)
             Assert.Contains(name, all, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OrderAndSettlementViews_FollowLatestPaymentPerRow()
+    {
+        var statements = SqlScript.Split(LoadObjectsSql());
+        var orderView = Assert.Single(statements, s => s.Contains("VIEW `v_order_overview`", StringComparison.Ordinal));
+        var settleView = Assert.Single(statements, s => s.Contains("VIEW `v_settlement_bill`", StringComparison.Ordinal));
+
+        Assert.Contains("LEFT JOIN LATERAL", orderView, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("LEFT JOIN LATERAL", settleView, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("GROUP BY p1.`order_id`", orderView, StringComparison.Ordinal);
+        Assert.DoesNotContain("GROUP BY `order_id`", settleView, StringComparison.Ordinal);
     }
 
     [Fact]

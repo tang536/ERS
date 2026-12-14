@@ -2,7 +2,6 @@ using ERental.Services;
 
 namespace ERental.Tests;
 
-/// <summary>入参 XSS 清洗：只剥标签与伪协议，不改变普通文本语义</summary>
 public class InputSanitizerTests
 {
     [Fact]

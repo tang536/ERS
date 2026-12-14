@@ -9,7 +9,6 @@ namespace ERental.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-//车辆盘点属「车辆全生命周期管理」
 [Authorize(Policy = Policies.AdminOnly)]
 public class CheckController(CheckService svc) : ControllerBase
 {

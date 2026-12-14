@@ -10,7 +10,6 @@ import { ApiKeyPanel } from './components/OpsExtPanels'
 import { StorePanel, NotificationOutboxPanel } from './components/OpsExtAssets'
 import { fmtDT, recentDateRange } from '@/utils/datetime'
 
-/** 参数说明补充：用于把 config_key 翻译成更易懂的中文名 */
 const CONFIG_LABEL: Record<string, string> = {
   daily_rent: '日租金',
   deposit: '默认押金',
@@ -21,14 +20,8 @@ const CONFIG_LABEL: Record<string, string> = {
   member_default_price: '会员默认价格',
 }
 
-// 核心业务参数：后端受保护不可删除，前端据此隐藏删除按钮（与后端 NumericKeys 对应）。
-// monthly_rent / overdue_rate 已随不参与计费的配置一并移除（计费按小时租金，逾期费按倍数）。
 const CORE_KEYS = ['daily_rent', 'deposit', 'overdue_multiplier', 'max_login_fail', 'lock_minutes', 'maintain_cycle_days', 'member_default_price']
 
-/**
- * 参数分组：手机端 16 张纵向卡片接近 4000px，按业务域折叠后先给概览。
- * 桌面端默认全部展开；手机端默认只显示分组标题，点开才渲染表格。
- */
 const CONFIG_GROUPS = [
   { key: 'rent', name: '租车计费与押金', prefix: ['daily_rent', 'deposit', 'overdue_multiplier', 'pending_pay_timeout_minutes'] },
   { key: 'credit', name: '信用与登录安全', prefix: ['credit_', 'max_login_fail', 'lock_minutes'] },
@@ -45,21 +38,11 @@ const GROUP_NAME: Record<string, string> = {
   other: '其他参数',
 }
 
-
-/**
- * 日志筛选初始值：日期默认带出**近 30 天**（含今天），其余条件为空。
- *
- * 留空会让两个日期框只显示「年/月/日」占位，看不出查的是哪段时间，
- * 也不符合需求 6.1「界面布局清晰、无冗余操作」——与报表页 `makeDefaultRange()` 同一口径，
- * 两个查询页面的时间段语义保持一致。日期框仍可改、可清空，清空即查全部历史。
- */
 const DEFAULT_LOG_DAYS = 30
 
 const makeLogFilter = () => {
   const range = recentDateRange(DEFAULT_LOG_DAYS)
   return {
-    // 关键字同时匹配「操作人（姓名/账号）」与「操作内容」——用姓名搜索即可定位到某个人，
-    // 不必再记住内部数字用户 ID（这就是把「操作 ID」换成「操作人」的落点）。
     keyword: '',
     from: range.from,
     to: range.to,
@@ -69,14 +52,6 @@ const makeLogFilter = () => {
 }
 type LogFilter = ReturnType<typeof makeLogFilter>
 
-/**
- * 系统配置页。
- *
- * 结构图「系统管理模块」下含「权限管理 / 系统配置 / 日志与备份」三个子项，
- * 而需求 4.2.1「系统配置管理」明确包含「支付通道参数」，
- * 因此原独立页 支付配置（/pay-config）并入本页作为第二个页签，与结构图对齐。
- * 旧链接 /pay-config 仍可用（路由重定向到 /config?tab=pay）。
- */
 type TabKey = 'config' | 'pay' | 'log' | 'api' | 'store'
 
 export default function SystemConfig() {
@@ -86,7 +61,6 @@ export default function SystemConfig() {
     const t = searchParams.get('tab')
     return t === 'pay' || t === 'log' ? (t as TabKey) : 'config'
   })
-  /** 从余额卡「去绑定」跳过来时带的渠道（alipay / wechat / bank），用于展开对应配置卡 */
   const focusChannel = searchParams.get('channel') || undefined
   const [list, setList] = useState<any[]>([])
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
@@ -96,38 +70,22 @@ export default function SystemConfig() {
 
   const [logs, setLogs] = useState<any[]>([])
   const [page, setPage] = useState(1)
-  // 日志筛选（需求 4.2.1）：条件一变即自动查询，不再需要点「查询」——
-  // 与订单/结算等页保持一致，输入即生效。
   const [logTotal, setLogTotal] = useState(0)
   const [logModules, setLogModules] = useState<string[]>([])
   const [logFilter, setLogFilter] = useState<LogFilter>(makeLogFilter)
-  /** 每页条数（可调，默认 20） */
   const [logPageSize, setLogPageSize] = useState(20)
-  /** 最近一次成功拉取日志的时刻（给「实时更新」一个可见反馈） */
   const [logRefreshedAt, setLogRefreshedAt] = useState<Date | null>(null)
 
-  // 默认筛选（近 30 天）冻结一份：用于判断「是否已改动」以及重置
   const defaultLogFilter = useMemo<LogFilter>(makeLogFilter, [])
-  /**
-   * 参数编辑改成「表格里直接改 + 批量保存」。
-   *
-   * 原来每改一项要走「点修改 → 输入 → 确认弹窗 → 等列表刷新」四步，
-   * 调价时往往要同时改日租金、押金、超时倍数，等于来回三趟。
-   * 现在值单元格恒为输入框，改动先攒在 drafts 里（键 = configKey），
-   * 底部浮动条显示「已改 N 项」，一次确认、一次保存。
-   */
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [savingCfg, setSavingCfg] = useState(false)
   const [loading, setLoading] = useState(true)
   const [backingUp, setBackingUp] = useState(false)
   const [resetting, setResetting] = useState(false)
-  // 备份文件列表：加密 .erbk，可下载/回滚。恢复是高危操作，按文件名逐个确认
   const [backups, setBackups] = useState<any[]>([])
-  /** 备份文件列表改为弹窗查看（不单独开页面，也不挤在日志表格上方） */
   const [backupOpen, setBackupOpen] = useState(false)
   const [restoring, setRestoring] = useState('')
 
-  // ComfyUI 地址（AI 生图）：当前生效值 + 来源 + 在线状态，页面可直接改、可先测再存
   const [comfy, setComfy] = useState<any>(null)
   const [comfyUrl, setComfyUrl] = useState('')
   const [comfySaving, setComfySaving] = useState(false)
@@ -173,12 +131,6 @@ export default function SystemConfig() {
     } catch (e: any) { toast(e?.message || '系统配置加载失败', 'error') }
   }
 
-  /**
-   * 拉取日志。
-   * @param p 页码
-   * @param silent true = 后台静默刷新（不显示 loading、不弹错误 toast），供定时轮询使用，
-   *               避免每 15 秒闪一下加载态把正在看的内容晃走。
-   */
   const loadLogs = async (p = page, silent = false) => {
     if (!silent) setLoading(true)
     try {
@@ -198,30 +150,25 @@ export default function SystemConfig() {
     finally { if (!silent) setLoading(false) }
   }
 
-  /** 手动刷新：给出可见反馈（toast），避免「点了刷新没反应」的错觉 */
   const handleRefreshLogs = async () => {
     await loadLogs(page)
     toast(`日志已刷新 · ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`, 'success')
   }
 
-  // 模块下拉选项取日志里实际出现过的值，避免前端硬编码模块名与后端漂移
   const loadLogModules = () => {
     logApi.modules().then((r: any) => setLogModules(r.data || [])).catch(() => setLogModules([]))
   }
 
-  /** 改动任一筛选条件 → 立即生效并回到第 1 页（无需再点「查询」） */
   const patchLogFilter = (patch: Partial<LogFilter>) => {
     setLogFilter(prev => ({ ...prev, ...patch }))
     setPage(1)
   }
 
-  /** 重置 = 回到默认条件（日期回到近 30 天），而不是清成空区间 */
   const resetLogFilter = () => {
     setLogFilter(makeLogFilter())
     setPage(1)
   }
 
-  /** 参数按业务域分组；分组顺序固定，未命中的落到「其他参数」 */
   const configGroups = useMemo(() => {
     const map = new Map<string, any[]>()
     list.forEach(item => {
@@ -234,7 +181,6 @@ export default function SystemConfig() {
       .map(key => ({ key, name: GROUP_NAME[key], items: map.get(key)! }))
   }, [list])
 
-  /** 是否有非默认筛选（决定是否显示「重置」图标） */
   const hasLogFilter = useMemo(() => {
     const d = defaultLogFilter
     return logFilter.keyword.trim() !== ''
@@ -246,29 +192,22 @@ export default function SystemConfig() {
 
   useEffect(() => { loadConfig(); loadComfy() }, [])
 
-  // 进入日志页：加载下拉选项与备份数（各一次）
   useEffect(() => {
     if (tab === 'log') { loadLogModules(); loadBackups() }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab])
 
-  // 筛选条件 / 页码 / 每页条数变化 → 自动查询（不再依赖「查询」按钮）
   useEffect(() => {
     if (tab === 'log') loadLogs(page)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, page, logFilter, logPageSize])
 
-  // 实时更新：停留在日志页时每 15 秒静默拉取一次，新日志自动出现
   useEffect(() => {
     if (tab !== 'log') return
     const id = window.setInterval(() => loadLogs(page, true), 15000)
     return () => window.clearInterval(id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, page, logFilter, logPageSize])
 
   const dirtyKeys = Object.keys(drafts)
 
-  /** 改动写进草稿；改回原值即视为没改（自动撤销这一项） */
   const setDraft = (c: any, v: string) => {
     setDrafts(prev => {
       const next = { ...prev }
@@ -284,10 +223,6 @@ export default function SystemConfig() {
     return next
   })
 
-  /**
-   * 批量保存：先整体校验再逐条提交。
-   * 顺序上必须先校验完——否则前 3 项已落库、第 4 项才报错，留下半截状态更难收拾。
-   */
   const saveDrafts = async () => {
     if (dirtyKeys.length === 0) return
     for (const key of dirtyKeys) {
@@ -307,7 +242,6 @@ export default function SystemConfig() {
     if (!ok) return
     setSavingCfg(true)
     try {
-      // 后端一次只接受一个 key，这里按草稿顺序逐条提交，全部成功后再清草稿并刷新
       for (const key of dirtyKeys) await configApi.update(key, drafts[key].trim())
       toast(`${dirtyKeys.length} 项参数已保存`, 'success')
       setDrafts({})
@@ -316,11 +250,6 @@ export default function SystemConfig() {
     finally { setSavingCfg(false) }
   }
 
-  /**
-   * 数据库初始化（需求 4.2.1 运维扩展）：终版口径——清空业务流水、会员类型、
-   * 数据字典与管理员以外的账号；管理员账号、系统配置（业务参数）与支付配置保留。
-   */
-  /** 删除管理员自建的配置项（核心业务参数无此按钮，后端亦受保护） */
   const handleDelete = async (c: any) => {
     const ok = await confirm({
       title: '删除配置项',
@@ -350,8 +279,6 @@ export default function SystemConfig() {
     try {
       const res: any = await configApi.resetDb()
       toast(res?.message || '数据库初始化完成', 'success')
-      // 系统配置在初始化中被完好保留，重新拉取即可——之前误用 setList([]) 清空，
-      // 导致页面上配置瞬间「清零」，要手动刷新浏览器才恢复（实际数据从未丢过）
       loadConfig()
       loadLogs(1)
       setPage(1)
@@ -469,7 +396,7 @@ export default function SystemConfig() {
             <span>这里的日租金、押金、超时倍数等参数会直接参与订单费用的自动核算，修改后对新订单立即生效。</span>
           </div>
 
-          {/* ===== ComfyUI 设置（AI 生图）：换端口/换机器后在此更新地址 ===== */}
+          {}
           <div className="comfy-card">
             <div className="comfy-card-title">
               <Icon name="image" size={16} chip />
@@ -550,7 +477,6 @@ export default function SystemConfig() {
                                     aria-label={`${CONFIG_LABEL[c.configKey] || c.configKey} 参数值`}
                                     onChange={e => setDraft(c, e.target.value)}
                                     onKeyDown={e => {
-                                      // 回车直接提交全部草稿（连续改多项时不用去找按钮）
                                       if (e.key === 'Enter') saveDrafts()
                                       if (e.key === 'Escape') undoOne(c.configKey)
                                     }}
@@ -581,7 +507,7 @@ export default function SystemConfig() {
           })}
           {list.length === 0 && <div className="empty"><Icon name="empty" size={40} chip /><div>暂无系统参数</div></div>}
 
-          {/* 有未保存改动时才出现：不占常驻位置，也不至于改完忘了点保存 */}
+          {}
           {dirtyKeys.length > 0 && (
             <div className="cfg-save-bar">
               <span className="cfg-save-tip">
@@ -603,9 +529,8 @@ export default function SystemConfig() {
 
       {tab === 'log' && (
         <>
-          {/* 需求 4.2.1：日志支持按操作人/内容、时间、模块、结果筛选；条件即时生效。
-              布局与订单/结算页统一（.filter-bar 搜索框 + 下拉 + 日期组 + 图标重置），
-              不再用「标签在上、输入在下」的高栏，筛选区更紧凑。 */}
+          {
+}
           <div className="filter-bar">
             <div className="filter-inputs log-filter-inputs">
               <Icon name="search" size={14} className="filter-icon" />
@@ -648,8 +573,8 @@ export default function SystemConfig() {
             </span>
           </div>
 
-          {/* 备份文件列表从这里移到右上角「备份文件」弹窗：夹在筛选条和日志表之间，
-              既打断日志阅读，又容易被当成日志的一部分 */}
+          {
+}
 
           <div className="table-wrap">
             <table className="data-table">
@@ -663,7 +588,7 @@ export default function SystemConfig() {
                 {logs.map(l => (
                   <tr key={l.logId}>
                     <td className="mono">{l.logId}</td>
-                    {/* 只给 ID 等于没给：姓名 + 账号 + 身份，账号被删时回退到 #ID */}
+                    {}
                     <td>
                       {l.operatorName || l.operatorAccount ? (
                         <span className="op-cell">
@@ -707,8 +632,8 @@ export default function SystemConfig() {
         </>
       )}
 
-      {/* 备份文件（需求 4.2.1 / 6.4）：加密落盘、可下载留档、可直接回滚。
-          放在弹窗里而不是页面里——它属于「运维动作」，不该占着操作日志的主视线 */}
+      {
+}
       {backupOpen && (
         <div className="modal-overlay" onClick={() => setBackupOpen(false)}>
           <div className="modal modal-lg" onClick={e => e.stopPropagation()}>

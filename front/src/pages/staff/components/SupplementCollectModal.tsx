@@ -9,25 +9,9 @@ import type { PayChannelMeta } from '@/utils/payChannels'
 import { qrSvg } from '@/utils/qrcode'
 import { openCashier } from '@/utils/payWindow'
 
-/**
- * 补缴收款弹窗（前台收银台）。
- *
- * ── 为什么单独一个弹窗，而不是塞在结算表单里 ──
- * 逾期/损坏产生的补缴款，钱往往不是在「点结算」那一刻就收上来的：
- * 顾客可能说"我等下扫码"、可能关了支付页、可能先回去取现金。把收款动作绑在结算表单上，
- * 前台一关弹窗就再也找不到入口了（这也是原来最被诟病的一点）。
- *
- * 现在的分工：
- *   · 结算完成 → 若需补缴，**立刻**弹出本弹窗（四种收款方式摆在面前）；
- *   · 关掉之后 → 页面上的「待收款 N 笔」入口仍在（条件：补缴未收清），随时能重新打开；
- *   · 打开期间 → 每 3 秒查一次状态（后端待支付时会按通道查单兜底），钱一到就自动变成已收清。
- */
-
-/** 轮询间隔：3 秒够快又不至于把收银台刷成 DDOS；40 次 ≈ 2 分钟 */
 const POLL_INTERVAL = 3000
 const POLL_MAX = 40
 
-/** 现金是"人工确认"，不属于通道；和三个线上渠道并排放，前台不必再找第二个按钮 */
 const CASH_META: PayChannelMeta = {
   icon: 'refund',
   color: 'var(--text-muted)',
@@ -35,17 +19,8 @@ const CASH_META: PayChannelMeta = {
   desc: '当场收到现金后点确认，直接落账',
 }
 
-/**
- * 补缴收款的四个渠道 —— 结算表单和收款弹窗共用这一份，
- * 免得两处各写一遍渠道名（改一个忘一个就会出现"结算选了微信、收款窗没有微信"）。
- */
 export const SUPPLEMENT_CHANNELS = ['现金', '支付宝', '微信', '银行卡']
 
-/**
- * 卡片上的短说明。PAY_CHANNEL_META 里的 desc 是给顾客端整页阅读的长文案
- * （"跳转支付宝沙箱收银台（真实对接）"），塞进两列网格的收款卡里会折成三行、把弹窗撑爆，
- * 所以这里另给一套一行说得完的说法。
- */
 const SHORT_DESC: Record<string, string> = {
   现金: '当场收现金，确认即落账',
   支付宝: '扫码 / 跳转收银台',
@@ -53,7 +28,6 @@ const SHORT_DESC: Record<string, string> = {
   银行卡: '网关收银台'
 }
 
-/** 取渠道展示元数据：现金走本地定义，其余复用全站唯一的 PAY_CHANNEL_META（只换短说明） */
 export function supplementMeta(name: string): PayChannelMeta {
   const base = name === '现金' ? CASH_META : PAY_CHANNEL_META[name] || CASH_META
   return { ...base, desc: SHORT_DESC[name] || base.desc }
@@ -61,10 +35,8 @@ export function supplementMeta(name: string): PayChannelMeta {
 
 type Props = {
   settleId: number
-  /** 打开时先用列表里的金额占位，避免接口回来前金额闪成 0 */
   preview?: { orderNo?: string; amount?: number } | null
   onClose: () => void
-  /** 收款成功（含线上付款到账）后回调：刷新列表与入口计数 */
   onCollected: () => void
 }
 
@@ -104,7 +76,6 @@ export default function SupplementCollectModal({ settleId, preview, onClose, onC
 
   useEffect(() => { loadStatus() }, [loadStatus])
 
-  /** 组件卸载时把轮询和计时器一起清掉，避免关掉弹窗后还在后台查接口 */
   useEffect(() => () => {
     window.clearInterval(timerRef.current)
     window.clearInterval(tickRef.current)
@@ -117,7 +88,6 @@ export default function SupplementCollectModal({ settleId, preview, onClose, onC
     tickRef.current = 0
   }
 
-  /** 开始轮询收款结果；到账即停，并通知外层刷新 */
   const startPolling = useCallback(() => {
     stopPolling()
     setElapsed(0)
@@ -142,7 +112,7 @@ export default function SupplementCollectModal({ settleId, preview, onClose, onC
           toast('补缴款已到账，该结算单已收清', 'success')
           onCollected()
         }
-      } catch { /* 单次查询失败不打断轮询 */ }
+      } catch {  }
     }, POLL_INTERVAL)
   }, [settleId, toast, onCollected])
 
@@ -166,7 +136,6 @@ export default function SupplementCollectModal({ settleId, preview, onClose, onC
       setPay(d)
       if (d?.qrCode) setQrHtml(await qrSvg(d.qrCode, { size: 220 }))
       else setQrHtml('')
-      // 跳转型通道（支付宝/银行卡/微信 H5）：新开窗口，本页继续轮询到账
       if (!d?.qrCode && d?.payUrl) openCashier(d.payUrl)
       startPolling()
     } catch (e: any) {
@@ -301,7 +270,6 @@ export default function SupplementCollectModal({ settleId, preview, onClose, onC
   )
 }
 
-/** 逾期提示文案：让前台在收款时能说清这笔钱是超时多久产生的 */
 function overdueHint(bill: any): string {
   if (!bill) return ''
   const h = Number(bill.overdueHours || 0)

@@ -16,7 +16,6 @@ public class SystemUser
     [Column("login_account")]
     public string LoginAccount { get; private set; } = string.Empty;
 
-    ///<summary>登录密码（BCrypt 哈希）</summary>
     [JsonIgnore]
     [Required, MaxLength(100)]
     [Column("login_pwd")]
@@ -32,7 +31,6 @@ public class SystemUser
     [Column("user_name")]
     public string? UserName { get; private set; }
 
-    ///<summary>头像地址：统一由 ImageStorage 落盘并保存 /uploads/avatars/… 相对 URL，不再按用户 ID 拼文件名</summary>
     [MaxLength(255)]
     [Column("avatar_url")]
     public string? AvatarUrl { get; private set; }
@@ -46,19 +44,15 @@ public class SystemUser
     [Column("lock_until")]
     public DateTime? LockUntil { get; private set; }
 
-    ///<summary>管理员发放的临时密码是否尚未被本人修改；登录后必须先改密</summary>
     [Column("must_change_password")]
     public bool MustChangePassword { get; private set; }
 
-    ///<summary>临时密码失效时间；null 表示没有临时密码限制</summary>
     [Column("pwd_reset_expire")]
     public DateTime? PwdResetExpire { get; private set; }
 
-    ///<summary>TPH 判别值：与 AppDbContext 中 HasValue 注册的 user_type 一致</summary>
     [NotMapped]
     public virtual string UserType => "staff";
 
-    ///<summary>新建员工账号</summary>
     public static T CreateStaff<T>(string loginAccount, string passwordHash, int roleId, string? userName = null)
         where T : SystemUser, new()
     {
@@ -79,17 +73,14 @@ public class SystemUser
         return user;
     }
 
-    ///<summary>改显示名（空值表示不修改，与前端「只提交改过的项」一致）</summary>
     public void Rename(string? userName)
     {
         if (!string.IsNullOrWhiteSpace(userName)) UserName = userName.Trim();
     }
 
-    ///<summary>设置或清除头像地址（空值表示恢复默认首字符头像）</summary>
     public void SetAvatar(string? url) =>
         AvatarUrl = string.IsNullOrWhiteSpace(url) ? null : url.Trim();
 
-    ///<summary>重置登录密码；管理员重置时同时要求首次登录改密</summary>
     public void SetPasswordHash(string passwordHash, bool requireChange = false, DateTime? expire = null)
     {
         LoginPwd = passwordHash;
@@ -99,7 +90,6 @@ public class SystemUser
         PwdResetExpire = requireChange ? expire : null;
     }
 
-    ///<summary>本人完成改密：解除临时密码限制</summary>
     public void CompletePasswordChange(string passwordHash)
     {
         LoginPwd = passwordHash;
@@ -109,16 +99,12 @@ public class SystemUser
         PwdResetExpire = null;
     }
 
-    ///<summary>启用/停用账号（1=启用，0=停用）</summary>
     public void ChangeStatus(int status) => UserStatus = status;
 
-    ///<summary>停用账号（注销员工时用）</summary>
     public void Deactivate() => UserStatus = 0;
 
-    ///<summary>登录失败一次</summary>
     public void RecordLoginFailure() => LoginFailCount++;
 
-    ///<summary>登录成功：清零失败计数并解除锁定</summary>
     public void RecordLoginSuccess()
     {
         LoginFailCount = 0;

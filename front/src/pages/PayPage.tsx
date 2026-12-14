@@ -5,23 +5,14 @@ import { useUI } from '@/components/UIProvider'
 import Icon from '@/components/Icon'
 import PayBrandIcon from '@/components/PayBrandIcon'
 import ReceiptModal from '@/components/ReceiptModal'
-// 渠道的图标/配色/说明集中在 utils/payChannels.ts（支付页、模拟收银台、结果页共用一份）
 import { PAY_CHANNEL_META, PAY_CHANNELS, DEFAULT_PAY_TYPE, fetchPublicPayChannels, type PublicPayChannel } from '../utils/payChannels'
 import { qrSvg } from '../utils/qrcode'
 import { fmtDT } from '../utils/datetime'
 import { openCashier } from '../utils/payWindow'
 
-/** 轮询间隔与上限：30 次 × 3s ≈ 90s，超时提示用户手动刷新，避免无限轮询 */
 const POLL_INTERVAL = 3000
 const POLL_MAX = 30
 
-/**
- * 「页面重新可见」的查单节流窗口。
- *
- * 切标签页回来会同时触发 visibilitychange 与 focus，浏览器后退还会再补一个 pageshow，
- * 三个事件挤在几十毫秒内，不节流就是一次操作打三次查单请求
- * （后端每次还要向支付渠道发一次远程查询）。1.5s 足以合并，又不影响体感。
- */
 const RECHECK_THROTTLE = 1500
 
 export default function PayPage() {
@@ -31,40 +22,25 @@ export default function PayPage() {
 
   const [order, setOrder] = useState<any>(null)
   const [loading, setLoading] = useState(true)
-  // 支付方式在「支付」时选择并发起：下单只锁定车辆，付款渠道由顾客在本页任选。
-  // 旧数据若在下单时带过渠道，仅在合法渠道内预选，否则回到默认支付宝。
   const [payType, setPayType] = useState(DEFAULT_PAY_TYPE)
   const [channelStatus, setChannelStatus] = useState<Record<string, PublicPayChannel>>({})
   const [paying, setPaying] = useState(false)
   const [paid, setPaid] = useState(false)
   const [receipt, setReceipt] = useState<string | null>(null)
   const [pollCount, setPollCount] = useState(0)
-  // 微信 Native 扫码：下单拿到 code_url 后在本页渲成二维码，页面不跳转，靠轮询感知入账。
-  // 与 payUrl 二选一——服务端保证两者互斥，这里据「有没有二维码」决定走哪条渲染分支。
   const [qrHtml, setQrHtml] = useState('')
-  // 待支付倒计时（本地每秒递减），与「我的订单」页保持同一套超时口径
   const [now, setNow] = useState(Date.now())
 
   const timerRef = useRef<number>(0)
   const paidRef = useRef(false)
-  // 订单本体镜像：查单回调可能在 setOrder 之后才跑完，读 state 会拿到旧值
   const orderRef = useRef<any>(null)
-  // 最近一次主动查单时间（节流用）与「超时取消」提示的一次性标记
   const lastCheckRef = useRef(0)
   const cancelNotifiedRef = useRef(false)
 
   useEffect(() => { orderRef.current = order }, [order])
 
-  // 渠道状态只用于标注「正式 / 模拟 / 未配置」，不阻断模拟支付
   useEffect(() => { fetchPublicPayChannels().then(setChannelStatus) }, [])
 
-  /**
-   * 支付成功的统一收口：置状态、停轮询、提示、拉小票。
-   *
-   * 抽出来是因为有三条路径都会走到这里——页面内的轮询、进页时的主动查单、
-   * 以及「从支付页返回后」的可见性触发。原本只有轮询一条路径带提示与小票，
-   * 另两条会静默把 paid 置真，用户看不到任何明确反馈。
-   */
   const applyPaid = useCallback(async (data: any) => {
     if (paidRef.current) return
     paidRef.current = true
@@ -72,52 +48,37 @@ export default function PayPage() {
     window.clearInterval(timerRef.current)
     toast('支付成功，祝您用车愉快', 'success')
     setOrder((o: any) => (o ? { ...o, orderStatus: data.orderStatus } : o))
-    // 订单主键优先取查单返回值：回跳/返回场景下前端可能还没加载过订单详情
     const orderId = data.orderId ?? orderRef.current?.orderId
     if (orderId) {
       try {
         const r: any = await printApi.orderReceipt(orderId)
         setReceipt(r.content)
-      } catch { /* 小票可在我的订单里重打，不阻塞 */ }
+      } catch {  }
     }
   }, [toast])
 
-  /**
-   * 主动查一次支付结果。
-   *
-   * 与「读订单列表」的区别：列表只反映本地库的状态，而服务端查单接口会在本地仍是
-   * 待支付时向支付宝/微信/银行再问一次，确认已付就当场幂等入账（沙箱环境异步回调
-   * 打不进本机，这条兜底是唯一的到账途径）。所以只要用户可能刚付完款，就该调它。
-   */
   const checkPayment = useCallback(async () => {
-    // 本地详情已显示已支付（loadOrder 读到的），就不必再去渠道问一遍
     if (paidRef.current) return
-    // 记下查询时刻：可见性探针据此节流，避免「刚查过又被 pageshow 追加一次」
     lastCheckRef.current = Date.now()
     try {
       const res: any = await paymentApi.status(orderNo)
       const d = res.data || {}
       if (d.paid) { await applyPaid(d); return }
-      // 订单已被超时清理：从支付页切回来才发现的话，必须给一句明确交代，
-      // 否则页面还停在「待支付 + 倒计时 0:00」，用户会当成页面坏了。
       if (d.orderStatus === '已取消' && !cancelNotifiedRef.current) {
         cancelNotifiedRef.current = true
         setOrder((o: any) => (o ? { ...o, orderStatus: '已取消' } : o))
         toast('订单已超时取消，车辆已释放，如需租车请重新下单', 'warning')
       }
-    } catch { /* 单次查询失败不打断任何流程 */ }
+    } catch {  }
   }, [orderNo, applyPaid, toast])
 
-  // 拉取订单详情：列表接口按关键字查回本体（订单号唯一）
   const loadOrder = useCallback(async () => {
     try {
       const res: any = await orderApi.list(undefined, orderNo)
       const found = (res.data || []).find((o: any) => o.orderNo === orderNo)
       if (!found) { toast('订单不存在', 'error'); navigate('/my-orders'); return }
       setOrder(found)
-      // 兼容旧数据：仅当下单时带过合法渠道才预选；「待定」等占位值回退默认支付宝
       if (PAY_CHANNELS.includes(found.payType)) setPayType(found.payType)
-      // 已完结也视为支付成功：订单走完「租赁中 → 已完结」后回看本页，不该再显示待支付
       if (found.orderStatus === '已支付' || found.orderStatus === '租赁中' || found.orderStatus === '已完结') {
         paidRef.current = true
         setPaid(true)
@@ -129,11 +90,8 @@ export default function PayPage() {
     }
   }, [orderNo, toast, navigate])
 
-  // 进页先渲染订单详情，再主动查一次渠道：用户从支付宝跳回来时，
-  // 异步回调很可能还没到（沙箱几乎必然不到），只读本地库会一直显示待支付。
   useEffect(() => { loadOrder().then(() => checkPayment()) }, [loadOrder, checkPayment])
 
-  // 待支付时才跑倒计时
   useEffect(() => {
     if (paid || order?.orderStatus !== '待支付') return
     const t = window.setInterval(() => setNow(Date.now()), 1000)
@@ -145,7 +103,6 @@ export default function PayPage() {
     : null
   const fmtRemain = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
 
-  /** 轮询支付状态：支付平台回调后订单变为已支付，这里实时感知 */
   const startPolling = useCallback(() => {
     window.clearInterval(timerRef.current)
     setPollCount(0)
@@ -155,21 +112,10 @@ export default function PayPage() {
       try {
         const res: any = await paymentApi.status(orderNo)
         if (res.data?.paid) await applyPaid(res.data)
-      } catch { /* 单次查询失败不打断轮询 */ }
+      } catch {  }
     }, POLL_INTERVAL)
   }, [orderNo, applyPaid])
 
-  /**
-   * 从支付页面返回系统时主动查单。
-   *
-   * 真实支付（支付宝网关）是 window.location.href 整页跳转——本页组件被卸载、轮询
-   * 随之销毁。用户付完款回来有三种方式，而三种都不会让上面的轮询「自动活过来」：
-   *   ① 切回标签页  → 页面没重载，只是重新可见
-   *   ② 浏览器后退  → 可能命中 bfcache，连 useEffect 都不会重跑
-   *   ③ 多窗口/外部浏览器付完再切回 → 触发窗口 focus
-   * 三种情况都不查的话，钱已经付了页面却仍停在「待支付」，顾客极可能再点一次支付 ——
-   * 重复付款。所以这里三个事件都挂上，统一走一次主动查单。
-   */
   useEffect(() => {
     const probe = () => {
       if (document.visibilityState !== 'visible') return
@@ -189,7 +135,6 @@ export default function PayPage() {
 
   useEffect(() => () => window.clearInterval(timerRef.current), [])
 
-  // 轮询超时兜底：提示用户手动刷新，不停留在"支付中"假象
   useEffect(() => {
     if (!paid && pollCount >= POLL_MAX) {
       window.clearInterval(timerRef.current)
@@ -205,19 +150,13 @@ export default function PayPage() {
       const { payUrl, realPay, qrCode } = res.data
 
       if (qrCode) {
-        // 微信 Native 扫码：不跳页。下单已拿到 code_url，渲成二维码等用户扫，
-        // 入账仍以微信异步回调为准，这里只开轮询感知状态变化。
         setQrHtml(await qrSvg(qrCode, { size: 240 }))
         startPolling()
         toast('请用微信扫描二维码完成支付', 'info')
       } else if (realPay) {
-        // 真实跳转通道（支付宝网关 / 微信 H5）：付款后平台会跳回 return_url，
-        // 同时服务端收到异步回调完成入账；这里开轮询兜底感知。
         startPolling()
         window.location.href = payUrl
       } else {
-        // 内置模拟收银台：未配置真实支付渠道时就是这条路径。
-        // payUrl 缺失是服务端异常，必须明确报出来——不能悄悄当作「已付款」放过去。
         if (!payUrl) {
           toast('未获取到收银台地址，请稍后重试；若持续失败请联系管理员检查支付配置', 'error')
           return
@@ -233,7 +172,6 @@ export default function PayPage() {
     }
   }
 
-  /** 取消待支付订单：立即释放车辆，不必干等 15 分钟超时 */
   const handleCancelOrder = async () => {
     if (!order) return
     const ok = await confirm({
@@ -266,7 +204,7 @@ export default function PayPage() {
       <div className="card">
         <div className="card-title"><Icon name="settlements" size={18} chip />订单支付</div>
 
-        {/* 订单信息 */}
+        {}
         <div className="pay-order">
           <div className="pay-order-row"><span>订单号</span><strong>{order.orderNo}</strong></div>
           <div className="pay-order-row"><span>车辆</span><strong>{order.vehicleNo}</strong></div>
@@ -313,7 +251,7 @@ export default function PayPage() {
           </div>
         ) : (
           <>
-            {/* 支付方式：付款时选择，支付成功前可随时更换后重新发起 */}
+            {}
             <div className="pay-methods">
               {Object.entries(PAY_CHANNEL_META).map(([name, meta]) => {
                 const channel = channelStatus[name]

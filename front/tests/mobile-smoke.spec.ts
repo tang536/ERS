@@ -1,12 +1,5 @@
 import { test, expect, request } from '@playwright/test'
 
-/**
- * 移动端视觉回归基线（结构断言 + 整页截图留证）。
- *
- * 截图基线受订单/结算等会变化的业务数据影响，先做与数据无关的结构断言：
- * 横向溢出、表格卡片字段名、页面可达性。截图只作为失败时的证据，
- * 避免把大量图片和随机业务数据提交进仓库。
- */
 const API = process.env.E2E_API_URL || 'http://127.0.0.1:5105'
 
 type Account = { account: string; password: string; roleType?: string; kind: 'staff' | 'customer' }
@@ -40,7 +33,6 @@ async function loginByApi(account: Account) {
 async function assertPageHealth(page: any, route: string, testInfo: any) {
   await expect(page.locator('body')).toBeVisible()
 
-  // 只有列表页需要等表格；纯表单/报表页不要白等 5 秒。
   const tableCount = await page.locator('table.data-table').count()
   if (tableCount > 0) {
     await page.locator('table.data-table tbody tr').first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {})
@@ -51,14 +43,12 @@ async function assertPageHealth(page: any, route: string, testInfo: any) {
     }, null, { timeout: 5000 }).catch(() => {})
   }
 
-  // 1) 不允许出现横向滚动条（手机端最常见的整页错位信号）
   const overflow = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
   }))
   expect(overflow.scrollWidth, `${route} 出现横向溢出`).toBeLessThanOrEqual(overflow.clientWidth + 1)
 
-  // 2) 表格卡片：有表头且可见的单元格必须有 data-label
   const missingLabels = await page.locator('table.data-table tbody td').evaluateAll((cells) =>
     cells
       .filter((cell) => {
@@ -76,7 +66,6 @@ async function assertPageHealth(page: any, route: string, testInfo: any) {
   })
 }
 
-// 仅前台角色可进：券核销已收紧到前台，管理员不再出现在 STAFF_ROUTES 中。
 const STAFF_ROUTES = [
   '/dashboard', '/orders', '/settlements', '/customers', '/vehicles',
   '/operations', '/reports', '/users', '/config', '/dict',
@@ -93,7 +82,6 @@ let customerUser: any = null
 test.describe('员工端关键路由', () => {
   test.skip(!staffAccount, '未配置 E2E_STAFF_ACCOUNT / E2E_STAFF_PASSWORD，跳过员工端回归')
 
-  // 登录接口有防刷限流，一个 project 只登录一次，后续用例复用 token。
   test.beforeAll(async () => {
     if (staffAccount) staffUser = await loginByApi(staffAccount)
   })

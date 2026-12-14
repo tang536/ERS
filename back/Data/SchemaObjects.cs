@@ -3,31 +3,18 @@ using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 
+// 安装 database/objects.sql 里的视图/函数/触发器/存储过程/事件，
+// 用定义内容的哈希判断是否要重装；账号没有 EVENT 权限时跳过事件，但仍视为就绪。
 namespace ERental.Data;
 
-/// <summary>
-/// 数据库对象（视图 / 函数 / 触发器 / 存储过程）安装器。
-/// 定义只有一份：database/objects.sql 以嵌入资源随程序集发布。
-/// 启动时按内容哈希 + 对象存在性判断是否需要重装，避免每次启动都执行一遍 DDL。
-/// <para>
-/// 连接与锁：安装全程使用 <see cref="DbConnectionFactory"/> 建立的独立非池化连接。
-/// GET_LOCK 是连接级的命名锁，DDL 又会隐式提交——把它放在 EF 的池化连接或调用方事务里，
-/// 都会出现「锁看似释放、实际仍被池中连接持有」或「安装顺手提交了业务事务」的问题。
-/// 独立连接把锁、会话时区与 DDL 的生命周期收在同一个方法内，方法结束即物理断开。
-/// </para>
-/// </summary>
 internal static class SchemaObjects
 {
-    /// <summary>嵌入资源名（见 back.csproj 的 LogicalName）</summary>
     private const string ResourceName = "ERental.database.objects.sql";
 
-    /// <summary>内部哈希在 system_config 中的键：SystemConfigService 会过滤 schema. 前缀</summary>
     private const string HashKey = "schema.objects_hash";
 
-    /// <summary>安装时使用的 MySQL 命名锁，避免多实例同时启动时重复执行 DDL</summary>
     private const string LockName = "erental:schema_objects";
 
-    /// <summary>等待命名锁的秒数</summary>
     private const int LockTimeoutSeconds = 30;
 
     private static readonly string[] ExpectedViews =
@@ -41,7 +28,8 @@ internal static class SchemaObjects
     [
         "fn_effective_daily_rent",
         "fn_member_discount",
-        "fn_billable_hours"
+        "fn_billable_hours",
+        "fn_vehicle_has_active_order"
     ];
 
     private static readonly string[] ExpectedTriggers =
@@ -52,7 +40,13 @@ internal static class SchemaObjects
         "trg_payment_paid_insert",
         "trg_payment_paid_update",
         "trg_message_receiver_insert",
-        "trg_message_receiver_update"
+        "trg_message_receiver_update",
+        "trg_order_values_insert",
+        "trg_payment_values_insert",
+        "trg_payment_values_update",
+        "trg_customer_coupon_insert",
+        "trg_customer_coupon_update",
+        "trg_shift_single_open"
     ];
 
     private static readonly string[] ExpectedProcedures =
@@ -65,11 +59,16 @@ internal static class SchemaObjects
         "sp_cancel_expired_pending_orders"
     ];
 
-    /// <summary>读取嵌入的 objects.sql 并确保数据库中的对象与文件一致</summary>
+    private static readonly string[] ExpectedEvents =
+    [
+        "ev_expire_benefits",
+        "ev_purge_stale_sessions",
+        "ev_purge_reconcile_logs",
+        "ev_purge_notification_outbox"
+    ];
+
     public static void EnsureInstalled(AppDbContext db)
     {
-        // 安装包含 DDL：MySQL 的 DDL 会隐式提交，挂在业务长事务里会把半截事务提交掉。
-        // 这里显式拒绝，避免调用方在错误时机触发安装。
         if (db.Database.CurrentTransaction is not null)
             throw new InvalidOperationException(
                 "数据库对象安装不能在事务中执行：安装包含 DDL（MySQL 会隐式提交），" +
@@ -80,14 +79,12 @@ internal static class SchemaObjects
 
         using var connection = DbConnectionFactory.CreateDedicated(db);
         connection.Open();
-        // 独立连接不经过 EF 拦截器，必须显式同步会话时区：
-        // 安装器最后要写 NOW() 作为 update_time，不能让它落回服务端时区。
         MySqlSessionTimeZoneInterceptor.ApplySessionTimeZone(connection);
 
-        if (ObjectsReady(connection, hash)) return;
+        var canManageEvents = HasEventPrivilege(connection);
 
-        // GET_LOCK 是「连接级」的：拿锁、执行 DDL、释放锁必须落在同一条物理连接上。
-        // DbConnectionFactory 已强制 Pooling=false，连接关闭即释放锁，不存在池化复用残留。
+        if (ObjectsReady(connection, hash, canManageEvents)) return;
+
         if (!TryAcquireLock(connection))
         {
             Console.WriteLine("[数据库对象] 未取得安装锁，跳过本次安装（其他实例正在安装）");
@@ -96,37 +93,37 @@ internal static class SchemaObjects
 
         try
         {
-            // 拿到锁后重新判断：先到的实例可能已经装完
-            if (ObjectsReady(connection, hash)) return;
+            if (ObjectsReady(connection, hash, canManageEvents)) return;
 
-            // 旧版本的视图映射同时带 [Table]，EnsureCreated 会建出同名空表，
-            // 随后 CREATE OR REPLACE VIEW 会报 “is not VIEW”。先清掉这种占位空表。
             DropShadowViewTables(connection);
 
             var statements = SqlScript.Split(sql);
             var executed = 0;
+            var skippedEvents = 0;
             foreach (var statement in statements)
             {
+                if (!canManageEvents && IsEventStatement(statement))
+                {
+                    skippedEvents++;
+                    continue;
+                }
                 Execute(connection, statement);
                 executed++;
             }
 
             SaveHash(connection, hash);
-            Console.WriteLine($"[数据库对象] 已安装 {executed} 条语句（{ExpectedViews.Length} 个视图 / {ExpectedFunctions.Length} 个函数 / {ExpectedTriggers.Length} 个触发器 / {ExpectedProcedures.Length} 个存储过程）");
+            Console.WriteLine($"[数据库对象] 已安装 {executed} 条语句（{ExpectedViews.Length} 个视图 / {ExpectedFunctions.Length} 个函数 / {ExpectedTriggers.Length} 个触发器 / {ExpectedProcedures.Length} 个存储过程 / {ExpectedEvents.Length} 个事件）");
+            if (skippedEvents > 0)
+                Console.WriteLine($"[数据库对象] 当前账号无 EVENT 权限，已跳过 {skippedEvents} 条事件语句；授权后下次启动会自动补装");
+            else if (canManageEvents)
+                WarnIfEventSchedulerOff(connection);
         }
         finally
         {
-            // 释放失败也不影响安装结果：连接 dispose 时 MySQL 会回收该连接持有的全部命名锁
             ReleaseLock(connection);
         }
     }
 
-    /// <summary>
-    /// 清理旧版建表遗留的「视图同名空表」。
-    /// 早期视图映射类同时标了 [Table("v_xxx")]，EnsureCreated() 会把它当成普通表建出来；
-    /// 后来 CREATE OR REPLACE VIEW 撞上同名表就会失败。
-    /// 只删除确认为空表的占位物；表里一旦有数据则拒绝自动操作，避免误删。
-    /// </summary>
     private static void DropShadowViewTables(DbConnection connection)
     {
         foreach (var view in ExpectedViews)
@@ -144,7 +141,6 @@ internal static class SchemaObjects
         }
     }
 
-    /// <summary>判断当前库中是否存在同名 BASE TABLE（视图不算）</summary>
     private static bool IsBaseTable(DbConnection connection, string name)
     {
         var count = Scalar(connection,
@@ -154,21 +150,56 @@ internal static class SchemaObjects
         return Convert.ToInt32(count ?? 0) > 0;
     }
 
-    /// <summary>哈希一致且所有对象都存在时无需重装</summary>
-    private static bool ObjectsReady(DbConnection connection, string hash)
+    private static bool ObjectsReady(DbConnection connection, string hash, bool requireEvents)
     {
         var stored = ScalarString(connection,
             "SELECT `config_value` FROM `system_config` WHERE `config_key` = @k",
             ("@k", HashKey));
         if (!string.Equals(stored, hash, StringComparison.OrdinalIgnoreCase)) return false;
 
-        return CountExisting(connection, "VIEWS", "TABLE_SCHEMA", "TABLE_NAME", ExpectedViews) == ExpectedViews.Length
+        var coreReady = CountExisting(connection, "VIEWS", "TABLE_SCHEMA", "TABLE_NAME", ExpectedViews) == ExpectedViews.Length
             && CountExisting(connection, "TRIGGERS", "TRIGGER_SCHEMA", "TRIGGER_NAME", ExpectedTriggers) == ExpectedTriggers.Length
             && CountRoutines(connection, "PROCEDURE", ExpectedProcedures) == ExpectedProcedures.Length
             && CountRoutines(connection, "FUNCTION", ExpectedFunctions) == ExpectedFunctions.Length;
+
+        return coreReady
+            && (!requireEvents
+                || CountExisting(connection, "EVENTS", "EVENT_SCHEMA", "EVENT_NAME", ExpectedEvents) == ExpectedEvents.Length);
     }
 
-    /// <summary>统计 information_schema 中已存在的对象个数</summary>
+    private static bool HasEventPrivilege(DbConnection connection)
+    {
+        var count = Scalar(connection, """
+            SELECT
+              (SELECT COUNT(*)
+                 FROM information_schema.USER_PRIVILEGES
+                WHERE PRIVILEGE_TYPE = 'EVENT'
+                  AND GRANTEE = CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', 1)), '@',
+                                       QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', -1))))
+            + (SELECT COUNT(*)
+                 FROM information_schema.SCHEMA_PRIVILEGES
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND PRIVILEGE_TYPE = 'EVENT'
+                  AND GRANTEE = CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', 1)), '@',
+                                       QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', -1))))
+            """);
+        return Convert.ToInt32(count ?? 0) > 0;
+    }
+
+    private static bool IsEventStatement(string statement)
+    {
+        var trimmed = statement.TrimStart();
+        return trimmed.StartsWith("CREATE EVENT", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DROP EVENT", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void WarnIfEventSchedulerOff(DbConnection connection)
+    {
+        var scheduler = Scalar(connection, "SELECT @@global.event_scheduler");
+        if (!string.Equals(Convert.ToString(scheduler), "ON", StringComparison.OrdinalIgnoreCase))
+            Console.WriteLine($"[数据库对象] event_scheduler 当前为 {scheduler}，事件已创建但不会执行；请由 DBA 开启 event_scheduler=ON");
+    }
+
     private static int CountExisting(DbConnection connection, string table, string schemaColumn, string nameColumn, string[] names)
     {
         var placeholders = string.Join(",", names.Select((_, i) => $"@p{i}"));
@@ -177,7 +208,6 @@ internal static class SchemaObjects
         return Convert.ToInt32(Scalar(connection, sql, parameters) ?? 0);
     }
 
-    /// <summary>按类型统计存储过程/函数：ROUTINES 表同时包含二者，必须分开数</summary>
     private static int CountRoutines(DbConnection connection, string routineType, string[] names)
     {
         var placeholders = string.Join(",", names.Select((_, i) => $"@p{i}"));
@@ -189,11 +219,8 @@ internal static class SchemaObjects
         return Convert.ToInt32(Scalar(connection, sql, parameters.ToArray()) ?? 0);
     }
 
-    /// <summary>写入安装哈希（配置键唯一，重复安装时覆盖值）</summary>
     private static void SaveHash(DbConnection connection, string hash)
     {
-        // update_time 必须显式给值：空库由 EnsureCreated 建表，列上没有数据库默认值，
-        // 依赖 DEFAULT 会在安装最后一步报 “Field 'update_time' doesn't have a default value”。
         Execute(connection,
             "INSERT INTO `system_config` (`config_key`, `config_value`, `config_desc`, `update_time`) VALUES (@k, @v, @d, NOW()) " +
             "ON DUPLICATE KEY UPDATE `config_value` = VALUES(`config_value`), `update_time` = NOW()",
@@ -217,7 +244,6 @@ internal static class SchemaObjects
         }
         catch (Exception ex)
         {
-            // 释放失败不影响本次安装结果；连接关闭时 MySQL 也会自动释放命名锁
             Console.WriteLine($"[数据库对象] 释放安装锁失败：{ex.Message}");
         }
     }
@@ -265,14 +291,8 @@ internal static class SchemaObjects
     }
 }
 
-/// <summary>
-/// 把 mysql 客户端风格的脚本拆成可逐条执行的语句：
-/// objects.sql 用 DELIMITER $$ 包裹触发器/存储过程，驱动层不需要 DELIMITER，
-/// 因此这里把 DELIMITER 指令本身丢掉，只按它决定语句的收尾标志。
-/// </summary>
 internal static class SqlScript
 {
-    /// <summary>按 DELIMITER 规则拆分 SQL 脚本</summary>
     public static List<string> Split(string script)
     {
         var statements = new List<string>();
@@ -289,7 +309,6 @@ internal static class SqlScript
                 continue;
             }
 
-            // 语句未结束时按原样累积；结束标志可能在同一行（如 END$$）
             if (line.TrimEnd().EndsWith(delimiter, StringComparison.Ordinal))
             {
                 var cut = line.TrimEnd();
@@ -309,7 +328,6 @@ internal static class SqlScript
         return statements;
     }
 
-    /// <summary>排除只有注释/空白的片段（文件头说明、分节标题等）</summary>
     private static bool HasExecutable(string sql) =>
         sql.Split('\n').Any(line =>
         {

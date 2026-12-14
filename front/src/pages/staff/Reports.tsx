@@ -14,7 +14,6 @@ import { money } from '@/utils/money'
 import { PAYMENT_BADGE, VEHICLE_BADGE } from '@/utils/statusBadges'
 import { fmtDT, recentDateRange, shiftDateInput, todayInput } from '@/utils/datetime'
 import { downloadBlob, todayStamp } from '@/utils/download'
-/** 统计区间：from / to 均为 YYYY-MM-DD，空串表示不限制（累计口径） */
 type Range = { from: string; to: string }
 type Dim = 'time' | 'order' | 'merchant'
 
@@ -26,12 +25,6 @@ const DIMS: { key: Dim; label: string; hint: string }[] = [
   { key: 'merchant', label: '按商户', hint: '按收单渠道（支付宝/微信/银行卡）看金额构成与占比' },
 ]
 
-/**
- * 默认统计时间段 = 最近 30 天（含今天）。
- * 不给默认值时页面一进来就是「全部（累计）」，会把几年数据一次拉全，
- * 既慢又看不出趋势；近 30 天是运营与财务都最常用的观察粒度。
- * 日期偏移统一用 `shiftDateInput`（操作日志页共用同一实现，避免两页各写一份）。
- */
 const makeDefaultRange = (): Range => recentDateRange(30)
 
 const PRESETS: { key: string; label: string; make: () => Range }[] = [
@@ -49,8 +42,6 @@ const PRESETS: { key: string; label: string; make: () => Range }[] = [
   { key: 'all', label: '全部', make: () => ({ ...EMPTY_RANGE }) },
 ]
 
-
-/** 统一的区块状态：加载中 / 异常（可重试） / 空数据 —— 三种不能混为一谈 */
 function BlockState({
   loading, error, empty, emptyText, onRetry, retrying, height,
 }: {
@@ -84,25 +75,14 @@ function BlockState({
 export default function Reports() {
   const { toast, confirm, prompt } = useUI()
   const { hasRole } = useAuth()
-  /** 图表画在 canvas 上，CSS 变量管不到，只能把主题色显式塞进 option（与看板同一套 chartTheme） */
   const { theme } = useTheme()
   const tc = chartTheme(theme)
-  /**
-   * 角色口径（这是本页最重要的约定，查看范围：财务 > 管理员）：
-   *   财务 → 全量视角：资金指标 + 运营指标都看，可下钻到逐笔明细与金额构成，
-   *          另有对账、支付流水与营收导出（后端同样仅授权财务）。
-   *   管理员 → 运营视角：看车转得动不动（使用率 / 租期 / 取消率），
-   *          资金区块、下钻、对账、支付流水一律不可见——资金核对以财务为准。
-   */
   const isFinance = hasRole([ROLE.FINANCE])
 
   const [dashboard, setDashboard] = useState<any>(null)
   const [payments, setPayments] = useState<any[]>([])
-  /** 后端支付流水分页后的总数：表格只展示当前页，标题用总数说明范围 */
   const [paymentTotal, setPaymentTotal] = useState(0)
   const [loading, setLoading] = useState(true)
-  /** 加载失败与「查到了但没数据」分开：前者给重试按钮，后者只是空态提示。
-   *  共用 !dashboard 一个分支会让失败也显示「暂无可用报表数据」，误导排查方向。 */
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reconcile, setReconcile] = useState<any>(null)
 
@@ -111,7 +91,6 @@ export default function Reports() {
   const [drillError, setDrillError] = useState<string | null>(null)
   const [dim, setDim] = useState<Dim>('time')
 
-  // draft = 表单里正在编辑的区间；range = 已点「查询」生效的区间（避免每敲一次日期就发请求）
   const [draft, setDraft] = useState<Range>(() => makeDefaultRange())
   const [range, setRange] = useState<Range>(() => makeDefaultRange())
 
@@ -128,14 +107,11 @@ export default function Reports() {
     setLoading(true)
     setLoadError(null)
     const params = { from: r.from || undefined, to: r.to || undefined }
-    // 支付流水仅财务（后端 Roles=财务）：管理员只看运营口径，不请求资金明细，
-    // 否则 403 会把 Promise.all 整个带崩，报表页直接报错。
     const jobs: Promise<any>[] = [reportApi.summary(params.from, params.to)]
     if (isFinance) jobs.push(paymentApi.list({ ...params, page: 1, size: 50 }))
     Promise.all(jobs)
       .then(([res, p]: any[]) => {
         setDashboard(res.data)
-        //支付流水已改为 PagedResult<PaymentDto>：不再直接消费数组，兼容旧数组响应
         const payload = p?.data
         const rows = Array.isArray(payload) ? payload : (payload?.items || [])
         setPayments(isFinance ? rows : [])
@@ -147,7 +123,6 @@ export default function Reports() {
 
   useEffect(() => { load(range) }, [load, range])
 
-  // 下钻：仅财务可查（后端 Roles=财务），切换维度或区间变化时重新拉
   const loadDrill = useCallback(async (d: Dim, r: Range) => {
     if (!isFinance) return
     setDrillLoading(true)
@@ -166,20 +141,15 @@ export default function Reports() {
 
   useEffect(() => { if (isFinance) loadDrill(dim, range) }, [isFinance, loadDrill, dim, range])
 
-  // ===== 车辆运营统计 / 维保费用统计（需求 4.2.7）=====
-  // 这两块是「统计报表」模块里的车辆口径与维保口径，与看板指标同源但更细：
-  // 看板回答「车队整体转得动吗」，这两块回答「是哪台车/哪种毛病在花钱」。
   const [vehStats, setVehStats] = useState<any>(null)
   const [vehLoading, setVehLoading] = useState(false)
   const [vehError, setVehError] = useState<string | null>(null)
-  // draft = 正在输入的关键字/状态；vehFilter = 已生效的筛选（避免每敲一个字就发请求）
   const [vehDraft, setVehDraft] = useState({ keyword: '', status: '' })
   const [vehFilter, setVehFilter] = useState({ keyword: '', status: '' })
 
   const [maintStats, setMaintStats] = useState<any>(null)
   const [maintLoading, setMaintLoading] = useState(false)
   const [maintError, setMaintError] = useState<string | null>(null)
-  /** 损坏赔付 vs 维修成本（同区间口径） */
   const [damageStats, setDamageStats] = useState<any>(null)
   const [damageLoading, setDamageLoading] = useState(false)
   const [damageError, setDamageError] = useState<string | null>(null)
@@ -219,11 +189,6 @@ export default function Reports() {
     }
   }, [])
 
-  /**
-   * 损坏赔付 vs 维修成本：与维保统计同区间、同刷新节奏。
-   * 单独一张卡而不是塞进维保统计，是因为口径不同（只取「归还损坏」类工单的成本），
-   * 混着看会得出「维保费很高」这种没有结论的结论，真正要回答的是「赔的钱够不够修」。
-   */
   const loadDamageStats = useCallback(async (r: Range) => {
     setDamageLoading(true)
     setDamageError(null)
@@ -252,12 +217,6 @@ export default function Reports() {
     setRange(r)
   }
 
-  /**
-   * 手工退款（系统操作 #44 refundPayment → PaymentController.Refund）。
-   * 财务在支付流水里发现多收、或需在结算流程之外单独退回时走这里：
-   * 先填本次退款金额（默认剩余可退），二次确认后由后端调网关原路退回。
-   * 可退余额 = 支付金额 − 已退金额；已全额退过的不再显示入口。
-   */
   const handleRefund = (p: any) => refundAct.run(async () => {
     const paid = Number(p.payAmount) || 0
     const refunded = Number(p.refundAmount) || 0
@@ -283,7 +242,6 @@ export default function Reports() {
     if (input == null) return
 
     const amount = Number(input)
-    // 金额审批链：≥1000 元的退款不直接出金，先生成审批单，由管理员在运营配置审批后执行
     if (amount >= 1000) {
       await opsApi.createApproval({
         bizType: '退款', amount, reason: `${p.orderNo || `支付单 #${p.payId}`} 原路退款`,
@@ -303,11 +261,8 @@ export default function Reports() {
 
     const r: any = await paymentApi.refund(p.payId, amount, `报表手工退款（${p.orderNo || `支付流水 #${p.payId}`}）`)
     toast(r?.message || '退款已提交', 'success')
-    // 退款已成功（上面已是 200）。刷新列表/报表放在独立 try 中：
-    // 即便刷新因瞬时数据库抖动偶发失败，也不能把一次成功的退款误报成「服务器内部错误」
-    // —— 这正是「首次提示服务器内部错误、二次才成功」的前端根因之一。
     try { await load(range) }
-    catch { /* load 自身已有兜底，这里仅防止冒泡到退款失败提示 */ }
+    catch {  }
   }).catch((e: any) => toast(errMessage(e, '退款失败'), 'error'))
 
   const handleExport = () => exportAct.run(async () => {
@@ -316,16 +271,6 @@ export default function Reports() {
     toast('营收报表已导出', 'success')
   }).catch((e: any) => toast(errMessage(e, '导出失败'), 'error'))
 
-  /**
-   * 标准报表打印（系统操作 #25 printReport → PrintController.ReportView）：
-   * 由后端按当前统计区间渲染一张带打印样式的 A4 报表，前端取回 HTML 后用隐藏 iframe 打印。
-   *
-   * 两个坑都避开了：
-   *   ① 不能 window.open(后端地址)——新窗口不带 Authorization 头，JWT 过不了鉴权，
-   *      所以先走 axios 取文本（带 token），再写进文档；
-   *   ② 不用 window.open('') 开空白窗——那要弹窗权限，被拦截时整条链就断了
-   *      （浏览器扩展、无头环境尤其常见），iframe 打印不依赖任何弹窗授权。
-   */
   const handlePrintStandard = () => printAct.run(async () => {
     const html: any = await printApi.reportView(range.from || undefined, range.to || undefined)
     const text = typeof html === 'string' ? html : String(html ?? '')
@@ -333,7 +278,7 @@ export default function Reports() {
     frame.setAttribute('aria-hidden', 'true')
     frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
     document.body.appendChild(frame)
-    const cleanup = () => { try { frame.remove() } catch { /* 已被移除 */ } }
+    const cleanup = () => { try { frame.remove() } catch {  } }
     const win = frame.contentWindow
     if (!win) {
       cleanup()
@@ -344,27 +289,17 @@ export default function Reports() {
     doc.open()
     doc.write(text)
     doc.close()
-    // 等 iframe 内表格与样式排版完成再调打印，否则容易打出空白页
     setTimeout(() => {
       try { win.focus(); win.print() } catch { toast('打印被浏览器拦截，请改用「打印当前页」', 'warning') }
       setTimeout(cleanup, 1000)
     }, 300)
   }).catch((e: any) => toast(errMessage(e, '报表打印失败'), 'error'))
 
-  /**
-   * 浏览器打印当前页（纸面版）：
-   * 给 body 打 print-report 标记后调起系统打印对话框——
-   * 全局小票打印样式会隐藏 #root 只打弹窗，报表打印必须用该标记区分开；
-   * 纸面上只保留打印抬头 + 指标卡 + 图表 + 明细表，侧栏/筛选/按钮等界面元素由打印样式排除。
-   * 与「标准报表打印」的区别：这一份带图表，适合内部汇报；标准版是后端固定表格，适合归档。
-   */
   const handlePrintPage = () => {
     const cleanup = () => document.body.classList.remove('print-report')
     window.addEventListener('afterprint', cleanup, { once: true })
     document.body.classList.add('print-report')
     window.print()
-    // print() 返回即对话框已关闭（Chrome/Edge 为阻塞式），兜底清掉标记，
-    // 防止个别浏览器不触发 afterprint 导致下次小票打印走错样式分支
     cleanup()
   }
 
@@ -387,7 +322,6 @@ export default function Reports() {
     toast('报表数据已刷新', 'success')
   })
 
-  // ===== 三种整页状态：加载中 / 异常（可重试） / 无数据 =====
   if (loading) return <div className="loading-line"><Icon name="refresh" size={18} />报表数据加载中…</div>
   if (loadError) return (
     <div className="card">
@@ -408,7 +342,6 @@ export default function Reports() {
     ? `${range.from || '最早'} ~ ${range.to || '至今'}`
     : '全部（累计口径）'
   const trendTitle = hasRange ? '净营收趋势（所选区间）' : '近 7 日净营收趋势'
-  /** 卡片标题必须跟着图表走：管理员口径画的是订单趋势，标题不能还写「营收趋势」 */
   const trendCardTitle = isFinance ? trendTitle : (hasRange ? '订单趋势（所选区间）' : '近 7 日订单趋势')
 
   const revenueOption = {
@@ -480,7 +413,6 @@ export default function Reports() {
     }],
   }
 
-  /** 运营口径（管理员）：车队周转与订单效率 */
   const operationCards = [
     { label: '车辆使用率', value: `${dashboard.vehicleUsageRate ?? 0}%`, icon: 'vehicles' as const, tone: 'emerald', hint: `${dashboard.rentedVehicleCount ?? 0}/${dashboard.totalVehicleCount ?? 0} 台被租出` },
     { label: '单台车平均产出', value: `¥${(dashboard.revenuePerVehicle ?? 0).toFixed(2)}`, icon: 'reports' as const, tone: 'indigo', hint: '区间营收 ÷ 车辆总数' },
@@ -488,7 +420,6 @@ export default function Reports() {
     { label: '订单取消率', value: `${dashboard.cancelRate ?? 0}%`, icon: 'error' as const, tone: 'rose', hint: '已取消 ÷ 区间订单' },
   ]
 
-  /** 财务口径：钱进来多少、账对不对 */
   const financeCards = [
     { label: hasRange ? '区间净营收' : '累计净营收', value: money(dashboard.totalRevenue), icon: 'settlements' as const, tone: 'indigo', hint: '实收流水 − 退款（净额）' },
     { label: hasRange ? '区间订单' : '累计订单', value: dashboard.totalOrders ?? 0, icon: 'orders' as const, tone: 'sky', hint: '区间内新建订单' },
@@ -498,7 +429,6 @@ export default function Reports() {
 
   const cards = isFinance ? financeCards : operationCards
 
-  /** 维保费用按月趋势（需求 4.2.7「月度或年度维保总费用」）。区间内没有工单的月份后端补 0，折线不会跳月 */
   const maintTrendOption = {
     grid: { left: 48, right: 24, top: 24, bottom: 32 },
     tooltip: {
@@ -529,7 +459,6 @@ export default function Reports() {
   const vehRows: any[] = vehStats?.rows || []
   const faultRows: any[] = maintStats?.faultTypes || []
   const rankRows: any[] = maintStats?.topVehicles || []
-  /** 赔付 vs 成本：月度双柱（收入与支出并排，差额一眼是正是负） */
   const damageMonthly: any[] = damageStats?.monthly || []
   const damageOption = {
     grid: { left: 52, right: 24, top: 30, bottom: 32 },
@@ -552,7 +481,6 @@ export default function Reports() {
     ],
   }
 
-  /** 下钻明细行是否为空（用于区分「查到了但没数据」与「加载失败」） */
   const drillRows: any[] = drill?.rows || []
   const drillCols: string[] = drill?.columns || []
 
@@ -573,7 +501,7 @@ export default function Reports() {
 
   return (
     <div>
-      {/* 打印抬头：屏幕上不显示，仅在报表打印（body.print-report）时进纸面 */}
+      {}
       <div className="print-header">
         <div className="print-header-title">电动车出租店出租管理系统 — 统计报表（{isFinance ? '财务口径' : '管理员运营口径'}）</div>
         <div className="print-header-meta">统计区间：{rangeText} ｜ 打印时间：{fmtDT(new Date().toISOString())}</div>
@@ -584,7 +512,7 @@ export default function Reports() {
           <button className="btn-sm btn-sm-default btn-icon-sm" onClick={handleRetryAll} disabled={reloadAct.pending}>
             <Icon name="refresh" size={14} /><span className="btn-label">{reloadAct.pending ? '刷新中…' : '刷新'}</span>
           </button>
-          {/* 导出是财务主操作，单独露出；打印 / 对账收进「更多」，工具条只留两三个按钮 */}
+          {}
           {isFinance && (
             <button className="btn-sm btn-sm-primary btn-icon-sm" onClick={handleExport} disabled={exportAct.pending}>
               <Icon name="download" size={14} color="#fff" /><span className="btn-label">{exportAct.pending ? '导出中…' : '导出营收报表'}</span>
@@ -608,7 +536,7 @@ export default function Reports() {
         </div>
       </div>
 
-      {/* 角色口径说明：把「财务与管理员看得到什么」写成页面上的明文，避免靠猜 */}
+      {}
       <div className="callout callout-info">
         <Icon name="info" size={18} chip />
         <span>
@@ -619,7 +547,7 @@ export default function Reports() {
         </span>
       </div>
 
-      {/* 时间段筛选 */}
+      {}
       <div className="card filter-card">
         <div className="card-title"><Icon name="reports" size={16} chip />统计时间段</div>
         <div className="filter-row">
@@ -665,8 +593,8 @@ export default function Reports() {
         ))}
       </div>
 
-      {/* 财务对账结果：点「财务对账」后直接出现在指标卡正下方——
-          这是当次操作的结果，必须紧跟操作入口可见，不能沉到页面底部 */}
+      {
+}
       {isFinance && reconcile && (
         <div className="card">
           <div className="card-title">
@@ -710,8 +638,8 @@ export default function Reports() {
             </table>
           </div>
 
-          {/* 分渠道「系统收款 vs 渠道流水」：线上渠道缺交易号的金额就是差异，
-              线下（现金）没有外部流水，不参与差异判断，只在说明里标注 */}
+          {
+}
           {(reconcile.channels?.length ?? 0) > 0 && (
             <div className="table-wrap" style={{ marginTop: 16 }}>
               <table className="data-table">
@@ -750,8 +678,8 @@ export default function Reports() {
             </div>
           )}
 
-          {/* 逐笔异常：这是对账真正要人去处理的清单；一条都没有才说明这批账目干净。
-              只展示前 50 条，避免异常多时把整页拉得过长（后端已按类型/订单号稳定排序）。 */}
+          {
+}
           <div className="table-wrap" style={{ marginTop: 16 }}>
             <table className="data-table">
               <thead>
@@ -792,7 +720,7 @@ export default function Reports() {
         </div>
       )}
 
-      {/* 运营指标补充行：财务在资金指标之外同样看运营指标（查看范围财务 > 管理员） */}
+      {}
       {isFinance && (
         <div className="card">
           <div className="card-title">
@@ -812,9 +740,8 @@ export default function Reports() {
         </div>
       )}
 
-      {/* 主次布局：主区放核心走势大图（财务=营收趋势、管理员=订单趋势），
-          次区放车辆状态构成。视线从「经营走势」落到「存量结构」，与看板同一套层级语言。
-          图表紧跟指标卡，作为整页的视觉主区；下方对账 / 下钻 / 支付流水为明细，退居其次。 */}
+      {
+}
       <div className="dash-layout">
         <div className="dash-primary">
           <div className="card">
@@ -823,7 +750,7 @@ export default function Reports() {
               <ReactEChartsCore echarts={echarts} option={isFinance ? revenueOption : orderTrendOption} style={{ height: '100%' }} />
             </div>
           </div>
-          {/* 财务在营收趋势之外补一张订单趋势（运营指标财务也可见），放主区主图之下 */}
+          {}
           {isFinance && (
             <div className="card">
               <div className="card-title"><Icon name="orders" size={16} chip />订单趋势</div>
@@ -843,7 +770,7 @@ export default function Reports() {
         </div>
       </div>
 
-      {/* ===== 车辆运营统计（需求 4.2.7）：每台车的产出、时长与维保开销 ===== */}
+      {}
       <div className="card">
         <div className="card-title">
           <Icon name="vehicles" size={16} chip />车辆运营统计
@@ -857,9 +784,8 @@ export default function Reports() {
         <div className="field-hint" style={{ marginBottom: 10 }}>
           按营收降序排列：越靠前越是高价值车辆；订单数为 0 的是这段区间里闲置没出过车的。
         </div>
-        {/* 筛选沿用全站统一的 search-box 结构与外观（与客户管理、车辆管理一致）：
-            输入框 + 下拉 + 显式查询；草稿态 vehDraft 与生效态 vehFilter 分离，
-            避免每敲一个字就发一次请求 */}
+        {
+}
         <div className="toolbar">
           <div className="search-box">
             <input
@@ -890,9 +816,8 @@ export default function Reports() {
           </div>
         </div>
 
-        {/* 主次布局：主区是每台车的明细（这张卡的主体内容），
-            次区竖排四张汇总卡做旁注——先看车，再看总数，
-            与页面顶部「总览指标」形成由细到粗的两级 */}
+        {
+}
         <div className="dash-layout dash-layout--wide">
           <div className="dash-primary">
             <BlockState loading={vehLoading} error={vehError}
@@ -946,7 +871,7 @@ export default function Reports() {
         </div>
       </div>
 
-      {/* ===== 维保费用统计（需求 4.2.7）：按月看趋势、按毛病看结构、按车看排行 ===== */}
+      {}
       <div className="card">
         <div className="card-title">
           <Icon name="maintenance" size={16} chip />维保费用统计
@@ -965,8 +890,8 @@ export default function Reports() {
 
         {!maintLoading && !maintError && maintStats && (
           <>
-            {/* 主次：月度趋势图占主区（时间轴是维保支出的主要读法），
-                两张汇总卡竖排在次区做旁注 */}
+            {
+}
             <div className="dash-layout">
               <div className="dash-primary">
                 <div className="chart-container">
@@ -1031,7 +956,7 @@ export default function Reports() {
         )}
       </div>
 
-      {/* ===== 损坏赔付 vs 维修成本：赔的钱够不够修这车 ===== */}
+      {}
       <div className="card">
         <div className="card-title">
           <Icon name="maintenance" size={16} chip />赔付与维修成本对照
@@ -1111,7 +1036,7 @@ export default function Reports() {
         )}
       </div>
 
-      {/* ===== 财务下钻：仅财务可见（后端 Roles=财务） ===== */}
+      {}
       {isFinance && (
       <div className="card">
         <div className="card-title">
@@ -1181,7 +1106,7 @@ export default function Reports() {
       </div>
       )}
 
-      {/* 支付流水属资金口径，仅财务可见（后端 Roles=财务） */}
+      {}
       {isFinance && (
       <div className="card">
         <div className="card-title">

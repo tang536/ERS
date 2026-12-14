@@ -7,10 +7,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Controllers;
 
-/// <summary>
-/// 对外开放 API：只暴露只读汇总，用 X-Api-Key 认证。
-/// Key 在「系统配置 → 开放 API」生成，吊销后立即失效。
-/// </summary>
 [ApiController]
 [Route("api/open")]
 public class OpenApiController(AppDbContext db, OpsExtService ext) : ControllerBase

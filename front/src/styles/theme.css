@@ -1,15 +1,3 @@
-/* ============================================================
-   途电驿站 - 视觉层（theme.css）
-   目的：把「通用后台模板感」收成「台账 / 报关单」气质。
-   手段：
-     1) 自托管 IBM Plex Sans / Mono（数字等宽、表格对齐不抖）
-     2) 把圆角、阴影、边框收敛到一套硬刻度（3/4/6px，无阴影，全部走 hairline）
-     3) 侧栏由红色渐变大色块改成白纸 + 细线，选中项用 2px 左侧标尺
-     4) 表格改左对齐台账（数字右对齐等宽），表头降噪
-   本文件在 index.css 之后加载，只做覆盖，不新增布局。
-   ============================================================ */
-
-/* ── 字体（自托管，构建后仍可用） ── */
 @font-face {
   font-family: 'IBM Plex Sans'; font-style: normal; font-weight: 400; font-display: swap;
   src: url('/fonts/ibm-plex-sans-latin-400-normal.woff2') format('woff2');
@@ -32,7 +20,6 @@
 }
 
 :root {
-  /* 纸面：偏暖的灰，让白卡片浮起来一点，但不靠阴影 */
   --bg: #f3f3f0;
   --card: #ffffff;
   --surface-2: #fafaf8;
@@ -45,7 +32,6 @@
   --border: #e4e4de;
   --border-strong: #d3d3cb;
 
-  /* 品牌红压深一档：原 #dc2626 在大量细字上偏「电商标红」 */
   --primary: #c0272d;
   --primary-dark: #9d1f25;
   --primary-light: #e06166;
@@ -54,7 +40,6 @@
   --primary-text: #a11e24;
   --solid-primary: #c0272d;
 
-  /* 刻度：全站只允许出现 3 / 4 / 6 三档圆角 */
   --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 6px;
@@ -63,7 +48,6 @@
   --r-md: 4px;
   --r-lg: 6px;
 
-  /* 阴影只留给真正悬浮的层（下拉 / 弹窗），静态卡片一律不投影 */
   --shadow-xs: none;
   --shadow: none;
 
@@ -89,7 +73,6 @@ html[data-theme='dark'] {
 body {
   font-family: var(--font-sans);
   background: var(--bg);
-  /* 所有数字等宽：金额、单号、日期在列里不会左右跳 */
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
   letter-spacing: 0;
@@ -97,7 +80,6 @@ body {
 
 ::selection { background: #f5d3d4; color: #14161a; }
 
-/* 单号 / 金额 / 时间：等宽字体，台账里天然对齐 */
 .mono,
 .num,
 .money,
@@ -107,9 +89,6 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-/* ============================================================
-   侧栏：白纸 + 细线 + 左侧标尺
-   ============================================================ */
 .sidebar {
   background: var(--card);
   border-right: 1px solid var(--border);
@@ -173,9 +152,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 }
 .sidebar-collapse:hover { background: var(--surface-3); color: var(--text); }
 
-/* ============================================================
-   顶栏：不透明、恒定 hairline
-   ============================================================ */
 .header {
   height: var(--header-h);
   padding: 0 20px;
@@ -215,9 +191,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 
 .content { padding: 20px 20px 36px; }
 
-/* ============================================================
-   卡片 / 区块
-   ============================================================ */
 .card {
   border-radius: var(--radius);
   box-shadow: none;
@@ -242,9 +215,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
   color: var(--text-secondary);
 }
 
-/* ============================================================
-   按钮：一套刻度，去掉渐变与彩色投影
-   ============================================================ */
 .btn-sm {
   height: 30px;
   padding: 0 11px;
@@ -308,14 +278,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 }
 .btn-secondary:hover { border-color: var(--text-muted); background: var(--surface-3); }
 
-/* ============================================================
-   表格：表头与单元格一律水平居中，表头降噪
-   这一层原来写的是「左对齐台账 + 数字右对齐」，但同一张表的操作列
-   按钮组仍是居中、金额列却被推到了右边，表头与内容各自对齐，
-   「操作」「租金」这些列的表头压不到内容上，看起来是错位的。
-   统一居中：表头、文本列、金额列、操作列都居中，同一列上下一条线。
-   （数字用 tabular-nums 等宽，居中也对齐末位）
-   ============================================================ */
 .data-table { font-size: 13px; }
 .data-table thead th {
   padding: 9px 12px;
@@ -335,19 +297,14 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 }
 .data-table tbody tr:hover td { background: var(--surface-2); }
 .data-table tbody tr:last-child td { border-bottom: none; }
-/* 金额 / 数量列：等宽数字，居中对齐表头 */
 .data-table th.num,
 .data-table td.num,
 .data-table th.money,
 .data-table td.money { text-align: center; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-/* 操作列：与表头同列居中，按钮组不再贴左或贴右 */
 .data-table tbody td:last-child { text-align: center; }
 
 .table-wrap { border-radius: 4px; }
 
-/* ============================================================
-   标签 / 徽标 / 分页
-   ============================================================ */
 .status-tag {
   border-radius: 3px;
   padding: 2px 7px;
@@ -360,9 +317,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 .tab-btn { border-radius: 4px; font-size: 12.5px; font-weight: 500; padding: 7px 12px; }
 .pager { font-size: 12.5px; }
 
-/* ============================================================
-   表单
-   ============================================================ */
 .form-group input,
 .form-group select,
 .form-group textarea,
@@ -382,9 +336,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
   box-shadow: 0 0 0 3px rgba(192, 39, 45, 0.12);
 }
 
-/* ============================================================
-   统计卡 / 仪表盘
-   ============================================================ */
 .stat-card {
   border-radius: var(--radius);
   box-shadow: none;
@@ -393,12 +344,8 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 }
 .stat-card:hover { transform: none; box-shadow: none; border-color: var(--border-strong); }
 .stat-card::after { width: 3px; opacity: 1; }
-/* 彩色软底图标块降噪：只留一个淡的右上角标记，不做「图标放在彩色圆圈里」 */
 .stat-card .icon-bg { opacity: 0.5; right: 14px; }
 
-/* ============================================================
-   弹窗 / 浮层
-   ============================================================ */
 .modal-card { border-radius: 6px; box-shadow: var(--shadow-lg); }
 .dropdown {
   border-radius: 6px;
@@ -406,9 +353,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
   box-shadow: 0 12px 32px rgba(18, 20, 24, 0.12);
 }
 
-/* ============================================================
-   去掉遗留渐变（登录页 / 个人中心 / 热门车卡等大色块）
-   ============================================================ */
 .profile-hero {
   background: var(--solid-primary);
   border-radius: 6px;
@@ -416,11 +360,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 }
 .profile-avatar { border-radius: 6px; background: rgba(255, 255, 255, 0.18); backdrop-filter: none; }
 
-/* ============================================================
-   表头对齐
-   可排序表头是「整格都是按钮」，按钮自带 justify-content，
-   光改 th 的 text-align 没用，得把按钮的排布也一起改成居中。
-   ============================================================ */
 .data-table thead th,
 .data-table th { text-align: center; }
 .th-sort-btn { justify-content: center; }
@@ -428,25 +367,15 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 .data-table thead th:first-child,
 .data-table thead th:last-child { border-radius: 0; }
 
-/* 数字列（金额、数量、天数）与表头同列居中 */
 .data-table th.num,
 .data-table td.num { text-align: center; }
 .data-table th.th-sort.num .th-sort-btn { justify-content: center; }
 
-/* ---------- 操作列：表头与按钮组同列居中 ----------
-   index.css 里 `.data-table tbody td:last-child .btn-group`（0,3,2）
-   写着 justify-content:center，本来就与居中的表头同列；下面这条
-   必须带上 tbody 才压得住，免得再出现「表头在中间、按钮贴边」的错位。
-   min-width 同步从 150px 收到 118px：只有一个按钮的列本来只需要
-   「按钮宽度 + 左右内边距」，多出来的那 30px 就是每行右侧那片空白。 */
 .data-table thead th:last-child { text-align: center; }
 .data-table tbody td:last-child .btn-group { justify-content: center; }
 .data-table thead th:last-child,
 .data-table tbody td:last-child { min-width: 118px; }
 
-/* ============================================================
-   看板欢迎横幅：从「高饱和红渐变大色块」改成「台账抬头」
-   ============================================================ */
 .welcome-banner {
   background: var(--card);
   background-image: none;
@@ -469,9 +398,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 .welcome-text strong { font-weight: 600; color: var(--primary-text); }
 .welcome-icon { color: var(--border-strong); opacity: 1; }
 
-/* ============================================================
-   预警卡：6 张卡各一个色边框 = 彩虹，改回中性细线，颜色只留在图标与数字
-   ============================================================ */
 .alarm-grid { gap: 8px; }
 .alarm-card {
   border: 1px solid var(--border);
@@ -491,9 +417,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 }
 .alarm-label { font-size: 12px; font-weight: 500; color: var(--text-muted); }
 
-/* ============================================================
-   统计数字：等宽大号字
-   ============================================================ */
 .stat-value,
 .stat-card .stat-num,
 .estimate-total strong {
@@ -504,9 +427,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
 .stat-card .stat-label,
 .stat-card .stat-title { font-size: 11.5px; font-weight: 500; color: var(--text-muted); letter-spacing: 0.03em; }
 
-/* ============================================================
-   落地页 / 登录页：去掉多层红晕渐变与渐变文字，回到纸面
-   ============================================================ */
 .hero {
   background: var(--bg);
   background-image: none;
@@ -547,14 +467,6 @@ html[data-theme='dark'] .sidebar { background: var(--card); }
   box-shadow: none;
 }
 
-/* ============================================================
-   配色压缩：7 个装饰性色调 → 只留「品牌红 + 状态色」
-   原来 indigo/violet/emerald/amber/sky/rose/orange 七色并行，
-   看板上四张指标卡四个色条、六张预警卡六个色框，颜色本身没有语义，
-   只是「每张卡换个颜色」。这里按语义合并成四档：
-     红 = 需处理 / 危险   琥珀 = 注意 / 待办
-     绿 = 正常 / 完成     蓝 = 信息 / 提示
-   ============================================================ */
 .tone-indigo,
 .tone-rose { --tone: var(--danger); --tone-text: var(--danger-text); }
 .tone-amber,
@@ -571,18 +483,12 @@ html[data-theme='dark'] .tone-emerald { --tone: #34d399; --tone-text: #4ade80; }
 html[data-theme='dark'] .tone-violet,
 html[data-theme='dark'] .tone-sky { --tone: #38bdf8; --tone-text: #7dd3fc; }
 
-/* 指标卡的左侧色条：指标之间没有严重程度差别，四条不同颜色纯属装饰，统一回品牌红 */
 .stat-card::after { background: var(--primary); opacity: 1; }
-/* 指标卡右上的软底图标块再压一档：只剩一层淡底，不和数字抢注意力 */
 .stat-card .icon-bg { opacity: 0.35; }
 
-/* 卡片标题/区块标题里的小图标：统一中性灰，只在状态场景保留颜色 */
 .card-title .ui-icon,
 .card-title .card-title-ico { color: var(--text-muted); }
 
-/* 落地页底部 CTA 按钮：原本靠 .cta-btn-primary 把 .btn-primary 的红底改回白底，
-   theme.css 里给 .btn-primary 重设了 background 之后，两者特异性相同、后写的生效，
-   于是变成「红底 + 品牌红字」= 对比度 1:1，字直接看不见。这里按原意钉死。 */
 .btn-primary.cta-btn-primary {
   background: var(--card);
   color: var(--primary-text);
@@ -594,8 +500,6 @@ html[data-theme='dark'] .tone-sky { --tone: #38bdf8; --tone-text: #7dd3fc; }
   transform: none;
 }
 
-/* 底部收尾区块：红渐变 + 两个半透明大圆是典型的模板装饰，压成一块实色品牌红，
-   两个按钮统一 40px / 4px 圆角（原来一个是 12px 圆角一个是 4px，并排像两个组件） */
 .landing-cta {
   background: var(--solid-primary);
   border-radius: 6px;
@@ -620,7 +524,5 @@ html[data-theme='dark'] .tone-sky { --tone: #38bdf8; --tone-text: #7dd3fc; }
   color: #fff;
 }
 .landing-cta .cta-btn-ghost:hover { background: rgba(255, 255, 255, 0.12); border-color: #fff; }
-/* 步骤序号是装饰水印，但原值（边框色 #d3d3cb）在白底只有 1.5:1，近乎不可见，
-   提到 2.4:1 —— 仍明显弱于正文，但能看出「这里有 01/02」 */
 .flow-step-no { color: #a8a8a0; opacity: 1; }
 html[data-theme='dark'] .flow-step-no { color: #38445c; }

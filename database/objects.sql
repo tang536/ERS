@@ -1,28 +1,7 @@
--- ============================================================
--- 途电驿站 数据库对象：视图 / 函数 / 触发器 / 存储过程
--- MySQL 8.0+
--- ------------------------------------------------------------
--- 本文件是这些对象的唯一定义处：
---   · 函数：把定价、会员折扣与计费时长收口成只读计算，供视图与存储过程复用；
---   · 视图：把列表/详情接口需要的联表与派生字段收口到数据库；
---   · 触发器：状态机、终态释放车辆、续租同步到期时间、支付成功同步订单、
---             消息接收人互斥字段，均由数据库兜底；
---   · 存储过程：占车/释放车辆、取消订单、续租、超时待支付单回收，
---               事务边界写在过程内部，应用层不再重复拼事务。
---
--- 安装方式：
---   · 后端启动时由 back/Data/SchemaObjects.cs 读取并幂等安装；
---   · 也可手工执行：先 USE erental; 再用 mysql 客户端执行本文件。
--- ============================================================
+-- 数据库对象定义：视图 / 函数 / 触发器 / 存储过程 / 事件。
+-- 本文件是这些对象的唯一定义处，后端启动时由 back/Data/SchemaObjects.cs 按内容哈希幂等安装。
+-- 手工执行：USE erental; 再 source 本文件。
 
--- ============================================================
--- 一、函数
--- ------------------------------------------------------------
--- 只读计算函数：定价、会员折扣与计费时长。放在库里是为了让视图、
--- 存储过程以及后续报表共用同一套口径，避免 C# 与 SQL 各算一份。
--- ============================================================
-
--- 生效日租：优先车辆独立定价，其次全局配置，最后兜底 30 元/天。
 DROP FUNCTION IF EXISTS `fn_effective_daily_rent`;
 DELIMITER $$
 CREATE FUNCTION `fn_effective_daily_rent`(
@@ -51,7 +30,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 会员折扣：等级未建档或折扣为空时按不打折（1.00）处理。
 DROP FUNCTION IF EXISTS `fn_member_discount`;
 DELIMITER $$
 CREATE FUNCTION `fn_member_discount`(
@@ -62,8 +40,6 @@ READS SQL DATA
 BEGIN
   DECLARE v_discount DECIMAL(3, 2);
 
-  -- 参数会继承 database 默认 collation，而历史库的表可能是 EF 建的 0900；
-  -- 显式统一到 unicode_ci，避免视图按行调用时出现 “Illegal mix of collations”。
   SELECT `discount`
     INTO v_discount
     FROM `member_rights`
@@ -74,7 +50,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 计费小时数：与后端 PricingResolver.CalcHours 同口径，向上取整且最少 1 小时。
 DROP FUNCTION IF EXISTS `fn_billable_hours`;
 DELIMITER $$
 CREATE FUNCTION `fn_billable_hours`(
@@ -88,12 +63,31 @@ BEGIN
 END$$
 DELIMITER ;
 
--- ============================================================
--- 二、视图
--- ============================================================
+DROP FUNCTION IF EXISTS `fn_vehicle_has_active_order`;
+DELIMITER $$
+CREATE FUNCTION `fn_vehicle_has_active_order`(
+  p_vehicle_id       INT,
+  p_exclude_order_id INT
+)
+RETURNS INT
+READS SQL DATA
+BEGIN
+  DECLARE v_count INT DEFAULT 0;
 
--- 订单总览：列表、详情、到期预警共用。
--- 联表字段全部在这里收口，应用层不再 Include 客户/车辆整实体。
+  SELECT COUNT(*)
+    INTO v_count
+    FROM `rental_order` o
+   WHERE o.`vehicle_id` = p_vehicle_id
+     AND (p_exclude_order_id IS NULL OR o.`order_id` <> p_exclude_order_id)
+     AND o.`order_status` IN ('待支付', '已支付', '租赁中')
+   LIMIT 1;
+
+  RETURN v_count;
+END$$
+DELIMITER ;
+
+-- 视图：把列表/详情需要的联表与派生字段收口到数据库；
+-- LATERAL 子查询只取每单最新的一条支付/补缴聚合，避免整表分组后物化。
 CREATE OR REPLACE SQL SECURITY INVOKER VIEW `v_order_overview` AS
 SELECT
   o.`order_id`,
@@ -123,17 +117,8 @@ SELECT
   o.`cancel_reason`,
   o.`early_return_status`,
   o.`operator_id`,
-  (SELECT s.`actual_rent`
-     FROM `settle_record` s
-    WHERE s.`order_id` = o.`order_id`
-    ORDER BY s.`settle_id` DESC
-    LIMIT 1)          AS `actual_rent`,
-  (SELECT p.`pay_type`
-     FROM `payment_record` p
-    WHERE p.`order_id` = o.`order_id`
-      AND p.`biz_type` = 'order'
-    ORDER BY p.`pay_id` DESC
-    LIMIT 1)          AS `pay_type`,
+  s.`actual_rent`,
+  op.`pay_type`,
   CASE
     WHEN o.`lease_end` < NOW()
      AND o.`order_status` NOT IN ('已完结', '已取消', '已完成')
@@ -143,10 +128,17 @@ SELECT
   fn_billable_hours(o.`lease_start`, COALESCE(o.`actual_return`, NOW())) AS `billable_hours`
 FROM `rental_order` o
 LEFT JOIN `customer` c ON c.`customer_id` = o.`customer_id`
-LEFT JOIN `vehicle`  v ON v.`vehicle_id`  = o.`vehicle_id`;
+LEFT JOIN `vehicle`  v ON v.`vehicle_id`  = o.`vehicle_id`
+LEFT JOIN `settle_record` s ON s.`order_id` = o.`order_id`
+LEFT JOIN LATERAL (
+  SELECT p.`pay_type`
+    FROM `payment_record` p
+   WHERE p.`order_id` = o.`order_id`
+     AND p.`biz_type` = 'order'
+   ORDER BY p.`pay_id` DESC
+   LIMIT 1
+) op ON TRUE;
 
--- 结算账单：前台对账列表与顾客「我的结算单」共用。
--- 补缴的已收/未收、最近收款渠道、待支付补缴单都在这里一次算清。
 CREATE OR REPLACE SQL SECURITY INVOKER VIEW `v_settlement_bill` AS
 SELECT
   s.`settle_id`,
@@ -163,40 +155,29 @@ SELECT
   o.`customer_id`,
   c.`full_name`   AS `customer_name`,
   v.`vehicle_no`,
-  COALESCE(p.`paid_amount`, 0) AS `supplement_paid`,
+  COALESCE(pm.`paid_amount`, 0) AS `supplement_paid`,
   CASE
     WHEN s.`supplement_amount` <= 0
-      OR COALESCE(p.`paid_amount`, 0) >= s.`supplement_amount` - 0.01
+      OR COALESCE(pm.`paid_amount`, 0) >= s.`supplement_amount` - 0.01
     THEN 1 ELSE 0
   END             AS `supplement_collected`,
-  (SELECT p1.`pay_type`
-     FROM `payment_record` p1
-    WHERE p1.`order_id` = s.`order_id`
-      AND p1.`biz_type` = 'supplement'
-      AND p1.`pay_status` = '已支付'
-    ORDER BY p1.`pay_id` DESC
-    LIMIT 1)      AS `supplement_channel`,
-  (SELECT p2.`pay_id`
-     FROM `payment_record` p2
-    WHERE p2.`order_id` = s.`order_id`
-      AND p2.`biz_type` = 'supplement'
-      AND p2.`pay_status` = '待支付'
-    ORDER BY p2.`pay_id` DESC
-    LIMIT 1)      AS `supplement_pending_pay_id`
+  paid.`pay_type` AS `supplement_channel`,
+  pm.`pending_pay_id` AS `supplement_pending_pay_id`
 FROM `settle_record` s
 LEFT JOIN `rental_order` o ON o.`order_id`  = s.`order_id`
 LEFT JOIN `customer`     c ON c.`customer_id` = o.`customer_id`
 LEFT JOIN `vehicle`      v ON v.`vehicle_id`  = o.`vehicle_id`
-LEFT JOIN (
-  SELECT `order_id`, SUM(`pay_amount`) AS `paid_amount`
-    FROM `payment_record`
-   WHERE `biz_type` = 'supplement'
-     AND `pay_status` = '已支付'
-   GROUP BY `order_id`
-) p ON p.`order_id` = s.`order_id`;
+LEFT JOIN LATERAL (
+  SELECT
+    SUM(CASE WHEN p.`pay_status` = '已支付' THEN p.`pay_amount` ELSE 0 END) AS `paid_amount`,
+    MAX(CASE WHEN p.`pay_status` = '已支付' THEN p.`pay_id` END) AS `paid_pay_id`,
+    MAX(CASE WHEN p.`pay_status` = '待支付' THEN p.`pay_id` END) AS `pending_pay_id`
+  FROM `payment_record` p
+  WHERE p.`order_id` = s.`order_id`
+    AND p.`biz_type` = 'supplement'
+) pm ON TRUE
+LEFT JOIN `payment_record` paid ON paid.`pay_id` = pm.`paid_pay_id`;
 
--- 保养到期：周期取 system_config.maintain_cycle_days，
--- 基准时间取「最近一次已完成维保」；没有维保记录则退回车辆购入时间。
 CREATE OR REPLACE SQL SECURITY INVOKER VIEW `v_vehicle_maintenance_due` AS
 SELECT
   d.`vehicle_id`,
@@ -239,13 +220,10 @@ FROM (
   WHERE v.`vehicle_status` <> '报废'
 ) d;
 
--- ============================================================
--- 三、触发器
--- ============================================================
-
--- 订单状态机：只允许业务约定的迁移，绕过服务层的写入也会被拒绝。
 DROP TRIGGER IF EXISTS `trg_order_status_transition`;
 DELIMITER $$
+-- 触发器：状态机合法性、续租时间、消息接收人类型、金额非负、优惠券状态、
+-- 同一操作员单开班次等一致性约束，都在库侧兜底。
 CREATE TRIGGER `trg_order_status_transition`
 BEFORE UPDATE ON `rental_order`
 FOR EACH ROW
@@ -271,10 +249,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 订单进入终态后释放车辆。
--- 判据与 sp_release_vehicle 保持一致：本单之外还有活跃订单占着这辆车时不释放，
--- 否则历史脏数据（同车多张单）会让触发器把仍在租的车提前放回空闲，
--- 导致下一单能重复占用同一辆车。
 DROP TRIGGER IF EXISTS `trg_order_terminal_release`;
 DELIMITER $$
 CREATE TRIGGER `trg_order_terminal_release`
@@ -287,18 +261,11 @@ BEGIN
        SET v.`vehicle_status` = '空闲'
      WHERE v.`vehicle_id` = NEW.`vehicle_id`
        AND v.`vehicle_status` = '在租'
-       AND NOT EXISTS (
-         SELECT 1
-           FROM `rental_order` o
-          WHERE o.`vehicle_id` = NEW.`vehicle_id`
-            AND o.`order_id` <> NEW.`order_id`
-            AND o.`order_status` IN ('待支付', '已支付', '租赁中')
-       );
+       AND fn_vehicle_has_active_order(NEW.`vehicle_id`, NEW.`order_id`) = 0;
   END IF;
 END$$
 DELIMITER ;
 
--- 续租记录落库后同步订单到期时间，并校验订单仍处于可续租状态。
 DROP TRIGGER IF EXISTS `trg_renewal_sync_lease`;
 DELIMITER $$
 CREATE TRIGGER `trg_renewal_sync_lease`
@@ -328,8 +295,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 支付成功（新增或由其它状态变为已支付）时，把仍待支付的订单推进为已支付。
--- 只处理「待支付」订单：已取消的订单不会因为一条迟到的支付记录被复活。
 DROP TRIGGER IF EXISTS `trg_payment_paid_insert`;
 DELIMITER $$
 CREATE TRIGGER `trg_payment_paid_insert`
@@ -361,8 +326,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 消息接收人：只允许 customer / staff，接收人 ID 必须为正；接收人仅由
--- receiver_type + receiver_id 两列表达，不再维护派生冗余列。
 DROP TRIGGER IF EXISTS `trg_message_receiver_insert`;
 DELIMITER $$
 CREATE TRIGGER `trg_message_receiver_insert`
@@ -393,15 +356,139 @@ BEGIN
 END$$
 DELIMITER ;
 
--- ============================================================
--- 四、存储过程
--- ============================================================
+DROP TRIGGER IF EXISTS `trg_order_values_insert`;
+DELIMITER $$
+CREATE TRIGGER `trg_order_values_insert`
+BEFORE INSERT ON `rental_order`
+FOR EACH ROW
+BEGIN
+  IF NEW.`lease_end` <= NEW.`lease_start` THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:租期结束时间必须晚于开始时间';
+  END IF;
+  IF NEW.`order_status` NOT IN ('待支付', '已支付', '租赁中', '已完结', '已取消', '已完成') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:订单状态值非法';
+  END IF;
+  IF NEW.`total_rent` < 0 OR NEW.`deposit` < 0 OR NEW.`discount_amount` < 0
+     OR NEW.`addon_fee` < 0 OR NEW.`points_used` < 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:订单金额或抵扣积分不能为负数';
+  END IF;
+  IF NEW.`rent_discount` < 0 OR NEW.`rent_discount` > 1 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:会员折扣率必须在 0 到 1 之间';
+  END IF;
+  IF NEW.`daily_rent` IS NOT NULL AND NEW.`daily_rent` <= 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:订单日租金快照必须大于 0';
+  END IF;
+  IF NEW.`price_factor` IS NOT NULL AND NEW.`price_factor` <= 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:动态定价系数必须大于 0';
+  END IF;
+END$$
+DELIMITER ;
 
--- 原子占车：只有「空闲」车辆能被占用。
--- 返回结果集而不是 OUT 参数：应用层统一用 CALL + ExecuteReader 读取，
--- 不依赖具体 MySQL 驱动对 ParameterDirection.Output 的实现差异。
+DROP TRIGGER IF EXISTS `trg_payment_values_insert`;
+DELIMITER $$
+CREATE TRIGGER `trg_payment_values_insert`
+BEFORE INSERT ON `payment_record`
+FOR EACH ROW
+BEGIN
+  IF NEW.`pay_amount` < 0 OR NEW.`refund_amount` < 0
+     OR NEW.`refund_amount` > NEW.`pay_amount` THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:支付金额不能为负，退款金额不能超过支付金额';
+  END IF;
+  IF NEW.`pay_status` NOT IN ('待支付', '已支付', '已退款', '部分退款', '已取消') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:支付状态值非法';
+  END IF;
+  IF NEW.`biz_type` NOT IN ('order', 'supplement') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:支付业务类型只能是 order 或 supplement';
+  END IF;
+  IF NEW.`pay_status` IN ('已支付', '已退款', '部分退款') AND NEW.`pay_time` IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:已支付/退款流水必须有支付时间';
+  END IF;
+END$$
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS `trg_payment_values_update`;
+DELIMITER $$
+CREATE TRIGGER `trg_payment_values_update`
+BEFORE UPDATE ON `payment_record`
+FOR EACH ROW
+BEGIN
+  IF NEW.`pay_amount` < 0 OR NEW.`refund_amount` < 0
+     OR NEW.`refund_amount` > NEW.`pay_amount` THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:支付金额不能为负，退款金额不能超过支付金额';
+  END IF;
+  IF NEW.`pay_status` NOT IN ('待支付', '已支付', '已退款', '部分退款', '已取消') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:支付状态值非法';
+  END IF;
+  IF NEW.`biz_type` NOT IN ('order', 'supplement') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:支付业务类型只能是 order 或 supplement';
+  END IF;
+  IF NEW.`pay_status` IN ('已支付', '已退款', '部分退款') AND NEW.`pay_time` IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:已支付/退款流水必须有支付时间';
+  END IF;
+END$$
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS `trg_customer_coupon_insert`;
+DELIMITER $$
+CREATE TRIGGER `trg_customer_coupon_insert`
+BEFORE INSERT ON `customer_coupon`
+FOR EACH ROW
+BEGIN
+  IF NEW.`status` NOT IN ('未使用', '已使用', '已过期') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:顾客券状态值非法';
+  END IF;
+  IF NEW.`status` = '已使用' AND (NEW.`order_id` IS NULL OR NEW.`use_time` IS NULL) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:已使用的顾客券必须关联订单和核销时间';
+  END IF;
+END$$
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS `trg_customer_coupon_update`;
+DELIMITER $$
+CREATE TRIGGER `trg_customer_coupon_update`
+BEFORE UPDATE ON `customer_coupon`
+FOR EACH ROW
+BEGIN
+  IF NEW.`status` NOT IN ('未使用', '已使用', '已过期') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:顾客券状态值非法';
+  END IF;
+  IF NEW.`status` <> OLD.`status` AND NOT (
+       (OLD.`status` = '未使用' AND NEW.`status` IN ('已使用', '已过期'))
+    OR (OLD.`status` = '已使用' AND NEW.`status` = '未使用')
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:顾客券状态迁移非法';
+  END IF;
+  IF NEW.`status` = '已使用' AND (NEW.`order_id` IS NULL OR NEW.`use_time` IS NULL) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:已使用的顾客券必须关联订单和核销时间';
+  END IF;
+END$$
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS `trg_shift_single_open`;
+DELIMITER $$
+CREATE TRIGGER `trg_shift_single_open`
+BEFORE INSERT ON `shift`
+FOR EACH ROW
+BEGIN
+  DECLARE v_open INT DEFAULT 0;
+
+  IF NEW.`operator_id` IS NOT NULL AND NEW.`status` = '进行中' THEN
+    SELECT COUNT(*)
+      INTO v_open
+      FROM `shift` s
+     WHERE s.`operator_id` = NEW.`operator_id`
+       AND s.`status` = '进行中'
+     LIMIT 1;
+    IF v_open > 0 THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:该操作员已有进行中的班次';
+    END IF;
+  END IF;
+END$$
+DELIMITER ;
+
 DROP PROCEDURE IF EXISTS `sp_claim_vehicle`;
 DELIMITER $$
+-- 存储过程：占车/释放、取消、续租、超时回收；事务边界写在过程内部，应用层不再拼事务。
 CREATE PROCEDURE `sp_claim_vehicle`(
   IN p_vehicle_id INT
 )
@@ -416,7 +503,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 原子释放车辆：本单之外没有活跃订单占着这辆车时才置空闲。
 DROP PROCEDURE IF EXISTS `sp_release_vehicle`;
 DELIMITER $$
 CREATE PROCEDURE `sp_release_vehicle`(
@@ -429,19 +515,12 @@ BEGIN
      SET v.`vehicle_status` = '空闲'
    WHERE v.`vehicle_id` = p_vehicle_id
      AND v.`vehicle_status` = '在租'
-     AND NOT EXISTS (
-       SELECT 1
-         FROM `rental_order` o
-        WHERE o.`vehicle_id` = p_vehicle_id
-          AND (p_exclude_order_id IS NULL OR o.`order_id` <> p_exclude_order_id)
-          AND o.`order_status` IN ('待支付', '已支付', '租赁中')
-     );
+     AND fn_vehicle_has_active_order(p_vehicle_id, p_exclude_order_id) = 0;
 
   SELECT ROW_COUNT() AS `released`;
 END$$
 DELIMITER ;
 
--- 工作人员取消订单：锁单、校验状态、作废待支付流水、释放车辆，全程一个事务。
 DROP PROCEDURE IF EXISTS `sp_cancel_order`;
 DELIMITER $$
 CREATE PROCEDURE `sp_cancel_order`(
@@ -491,13 +570,7 @@ BEGIN
      SET v.`vehicle_status` = '空闲'
    WHERE v.`vehicle_id` = v_vehicle_id
      AND v.`vehicle_status` = '在租'
-     AND NOT EXISTS (
-       SELECT 1
-         FROM `rental_order` o
-        WHERE o.`vehicle_id` = v_vehicle_id
-          AND o.`order_id` <> p_order_id
-          AND o.`order_status` IN ('待支付', '已支付', '租赁中')
-     );
+     AND fn_vehicle_has_active_order(v_vehicle_id, p_order_id) = 0;
 
   COMMIT;
 
@@ -505,7 +578,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 顾客自助取消自己的待支付订单：额外校验归属，已支付订单必须走门店流程。
 DROP PROCEDURE IF EXISTS `sp_cancel_pending_order`;
 DELIMITER $$
 CREATE PROCEDURE `sp_cancel_pending_order`(
@@ -556,13 +628,7 @@ BEGIN
      SET v.`vehicle_status` = '空闲'
    WHERE v.`vehicle_id` = v_vehicle_id
      AND v.`vehicle_status` = '在租'
-     AND NOT EXISTS (
-       SELECT 1
-         FROM `rental_order` o
-        WHERE o.`vehicle_id` = v_vehicle_id
-          AND o.`order_id` <> p_order_id
-          AND o.`order_status` IN ('待支付', '已支付', '租赁中')
-     );
+     AND fn_vehicle_has_active_order(v_vehicle_id, p_order_id) = 0;
 
   COMMIT;
 
@@ -570,7 +636,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 续租：锁单、按天计费、写续租记录；到期时间由 trg_renewal_sync_lease 同步。
 DROP PROCEDURE IF EXISTS `sp_apply_renewal`;
 DELIMITER $$
 CREATE PROCEDURE `sp_apply_renewal`(
@@ -619,10 +684,6 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ERENTAL:订单状态不允许续租';
   END IF;
 
-  -- 定价口径：优先用订单下单时固化的日租金/动态系数（同一单续租不能因为运营改价而变价），
-  -- 历史订单没有快照时才回退函数解析的当前价（车辆日租 → 全局配置 → 30 元兜底）。
-  -- 续租按整天计费，直接用日租 × 天数；不要先折成小时再乘回来，
-  -- 否则除不尽 24 的日租（如 35 元/天）会在四舍五入时多收几分钱。
   SET v_daily_rent = COALESCE(v_order_daily, fn_effective_daily_rent(v_vehicle_id));
   SET v_fee = ROUND(v_daily_rent * COALESCE(v_order_factor, 1.00) * p_days, 2);
   SET v_new_end = DATE_ADD(v_old_end, INTERVAL p_days DAY);
@@ -648,8 +709,6 @@ BEGIN
 END$$
 DELIMITER ;
 
--- 超时待支付订单回收：按「状态 + 创建时间」批量锁行，取消订单、作废支付流水，
--- 车辆由 trg_order_terminal_release 释放。整个过程一个事务。
 DROP PROCEDURE IF EXISTS `sp_cancel_expired_pending_orders`;
 DELIMITER $$
 CREATE PROCEDURE `sp_cancel_expired_pending_orders`(
@@ -683,8 +742,6 @@ BEGIN
   SET SESSION innodb_lock_wait_timeout = 5;
   START TRANSACTION;
 
-  -- 单表 UPDATE 直接带 ORDER BY + LIMIT 完成「挑一批 + 加行锁 + 取消」，
-  -- 不再创建临时表，数据库账号不需要额外授权。
   UPDATE `rental_order` AS o
      SET o.`order_status` = '已取消',
          o.`cancel_reason` = CASE
@@ -715,8 +772,6 @@ BEGIN
 
   SET v_cancelled = ROW_COUNT();
 
-  -- 把自动取消订单上仍待支付的流水作废。条件限定「已取消 + 自动取消原因」，
-  -- 手动取消/已支付/已退款的流水不受影响；历史上遗留的待支付流水也会一并清理。
   UPDATE `payment_record` p
     JOIN `rental_order` o ON o.`order_id` = p.`order_id`
      SET p.`pay_status` = '已取消'
@@ -727,5 +782,87 @@ BEGIN
   COMMIT;
 
   SELECT v_cancelled AS `cancelled`;
+END$$
+DELIMITER ;
+
+DROP EVENT IF EXISTS `ev_expire_benefits`;
+DELIMITER $$
+-- 事件：定时清理过期权益、僵死会话、对账日志与通知外发记录。
+CREATE EVENT `ev_expire_benefits`
+ON SCHEDULE EVERY 1 DAY STARTS (CURRENT_TIMESTAMP + INTERVAL 1 DAY)
+ON COMPLETION PRESERVE
+ENABLE
+COMMENT '优惠券/团购券/券活动/保险到期状态收口'
+DO
+BEGIN
+  UPDATE `customer_coupon`
+     SET `status` = '已过期'
+   WHERE `status` = '未使用'
+     AND `expire_time` < NOW()
+   LIMIT 5000;
+
+  UPDATE `group_voucher`
+     SET `status` = '已过期'
+   WHERE `status` = '未使用'
+     AND `valid_to` < NOW()
+   LIMIT 5000;
+
+  UPDATE `coupon_campaign`
+     SET `status` = '已结束'
+   WHERE `status` = '启用'
+     AND `end_time` < NOW()
+   LIMIT 5000;
+
+  UPDATE `insurance_policy`
+     SET `status` = '已过期'
+   WHERE `status` = '有效'
+     AND `end_date` < NOW()
+   LIMIT 5000;
+END$$
+DELIMITER ;
+
+DROP EVENT IF EXISTS `ev_purge_stale_sessions`;
+DELIMITER $$
+CREATE EVENT `ev_purge_stale_sessions`
+ON SCHEDULE EVERY 1 DAY STARTS (CURRENT_TIMESTAMP + INTERVAL 1 DAY)
+ON COMPLETION PRESERVE
+ENABLE
+COMMENT '清理 90 天未更新的会话状态'
+DO
+BEGIN
+  DELETE FROM `session_state`
+   WHERE `update_time` < NOW() - INTERVAL 90 DAY
+   LIMIT 5000;
+END$$
+DELIMITER ;
+
+DROP EVENT IF EXISTS `ev_purge_reconcile_logs`;
+DELIMITER $$
+CREATE EVENT `ev_purge_reconcile_logs`
+ON SCHEDULE EVERY 1 MONTH STARTS (CURRENT_TIMESTAMP + INTERVAL 1 MONTH)
+ON COMPLETION PRESERVE
+ENABLE
+COMMENT '清理超过 365 天的支付对账流水'
+DO
+BEGIN
+  DELETE FROM `pay_reconcile_log`
+   WHERE `created_at` < NOW() - INTERVAL 365 DAY
+   LIMIT 5000;
+END$$
+DELIMITER ;
+
+DROP EVENT IF EXISTS `ev_purge_notification_outbox`;
+DELIMITER $$
+CREATE EVENT `ev_purge_notification_outbox`
+ON SCHEDULE EVERY 1 MONTH STARTS (CURRENT_TIMESTAMP + INTERVAL 1 MONTH)
+ON COMPLETION PRESERVE
+ENABLE
+COMMENT '清理 180 天前已完成的通知出站记录'
+DO
+BEGIN
+  DELETE FROM `notification_outbox`
+   WHERE `status` IN ('已发送', '失败')
+     AND `create_time` < NOW() - INTERVAL 180 DAY
+   LIMIT 5000;
 END$$
 DELIMITER ;

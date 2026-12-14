@@ -8,10 +8,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ERental.Tests;
 
-/// <summary>
-/// 续期令牌必须一次性使用：换新后旧令牌立即作废，重放旧令牌要 401。
-/// 这是防「续期令牌被窃取后长期复用」的关键一环。
-/// </summary>
 public class RefreshTokenRotationTests
 {
     private static AuthService CreateAuth(ERental.Data.AppDbContext db)
@@ -47,17 +43,13 @@ public class RefreshTokenRotationTests
         var login = await auth.CustomerLogin(new CustomerLoginDto { Account = account, Password = password }, "203.0.113.20");
         Assert.False(string.IsNullOrEmpty(login.RefreshToken));
 
-        //第一次续期：拿到新的续期令牌
         var rotated = await auth.RefreshAsync(login.RefreshToken);
         Assert.False(string.IsNullOrEmpty(rotated.RefreshToken));
         Assert.NotEqual(login.RefreshToken, rotated.RefreshToken);
-        // 回归：续期响应必须带回账号名，否则前端刷新令牌后账号显示会变空
         Assert.Equal(account, rotated.LoginAccount);
 
-        //旧令牌重放：必须拒绝
         await Assert.ThrowsAsync<BusinessException>(() => auth.RefreshAsync(login.RefreshToken));
 
-        //新令牌仍然可用（连续续期）
         var again = await auth.RefreshAsync(rotated.RefreshToken);
         Assert.False(string.IsNullOrEmpty(again.Token));
     }

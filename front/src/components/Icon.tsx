@@ -1,12 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react'
 
-/**
- * 卡通风格图标组件（纯 SVG，无第三方依赖，保持 React 框架不变）
- *
- * 设计思路：圆角线条 + 圆润端点 + 每枚图标专属的马卡龙色，
- * 需要时以 tint 色芯片（chip）方式呈现，视觉上接近 Vue 生态里常见的活泼图标风格。
- */
-
 export type IconName =
   | 'dashboard' | 'orders' | 'create-order' | 'settlements' | 'customers'
   | 'vehicles' | 'maintenance' | 'check' | 'reports' | 'users' | 'config' | 'dict'
@@ -20,7 +13,6 @@ export type IconName =
   | 'coupon' | 'addon' | 'points' | 'scan' | 'sort'
   | 'sun' | 'moon' | 'blossom' | 'palette' | 'github' | 'trash'
 
-/** 每枚图标的主色（红白主题：以红为主，配少量暖色/青色点缀，不使用紫色系） */
 const ACCENT: Record<IconName, string> = {
   dashboard: '#c0272d',
   orders: '#0369a1',
@@ -82,7 +74,6 @@ const ACCENT: Record<IconName, string> = {
   trash: '#c0272d',
 }
 
-/** 线条型图形，统一在 4~20 的绘图区内，保证 chip 留有内边距 */
 const GLYPHS: Record<IconName, ReactNode> = {
   dashboard: (
     <>
@@ -397,14 +388,12 @@ const GLYPHS: Record<IconName, ReactNode> = {
       <circle cx="12" cy="12.6" r="3.4" />
     </>
   ),
-  // 优惠券：带缺口的票券轮廓 + 虚线撕口
   coupon: (
     <>
       <path d="M4.2 7.2h15.6v2.6a2.2 2.2 0 0 0 0 4.4v2.6H4.2v-2.6a2.2 2.2 0 0 0 0-4.4z" />
       <path d="M15.4 7.2v9.6" strokeDasharray="1.6 1.8" />
     </>
   ),
-  // 增值服务：礼盒（保险 / 头盔 / 上门送车等附加服务）
   addon: (
     <>
       <rect x="4.4" y="9.6" width="15.2" height="9.6" rx="2.2" />
@@ -413,21 +402,18 @@ const GLYPHS: Record<IconName, ReactNode> = {
       <path d="M12 6.4C10.4 3.4 6.4 3.9 6.4 5.6c0 1 2.8.8 5.6.8M12 6.4c1.6-3 5.6-2.5 5.6-.8 0 1-2.8.8-5.6.8" />
     </>
   ),
-  // 积分：带五角星的代币
   points: (
     <>
       <circle cx="12" cy="12" r="8" />
       <path d="M12 8.1l1.2 2.4 2.6.4-1.9 1.8.5 2.6-2.4-1.3-2.4 1.3.5-2.6-1.9-1.8 2.6-.4z" />
     </>
   ),
-  // 扫码：取景框 + 扫描线
   scan: (
     <>
       <path d="M4 9.2V6.6A2.6 2.6 0 0 1 6.6 4H9.2M14.8 4h2.6A2.6 2.6 0 0 1 20 6.6v2.6M20 14.8v2.6A2.6 2.6 0 0 1 17.4 20h-2.6M9.2 20H6.6A2.6 2.6 0 0 1 4 17.4v-2.6" />
       <path d="M4.2 12h15.6" />
     </>
   ),
-  // 排序：三横线 + 升降箭头
   sort: (
     <>
       <path d="M4.2 7.2h11M4.2 12h8M4.2 16.8h5" />
@@ -446,7 +432,6 @@ const GLYPHS: Record<IconName, ReactNode> = {
       <path d="M20.2 14.2A8.4 8.4 0 0 1 9.8 3.8a8.4 8.4 0 1 0 10.4 10.4z" />
     </>
   ),
-  // 四瓣花：只用于「粉色主题」这一选项，与 sun/moon 并列
   blossom: (
     <>
       <path d="M12 12c-1.8-1.8-1.8-4.6 0-6.4 1.8 1.8 1.8 4.6 0 6.4z" />
@@ -456,7 +441,6 @@ const GLYPHS: Record<IconName, ReactNode> = {
       <circle cx="12" cy="12" r="1.3" />
     </>
   ),
-  // 调色盘：粉色主题的入口图标。四瓣花在 17px 下容易被看成「+」，调色盘语义更明确
   palette: (
     <>
       <path d="M12 3.2a8.8 8.8 0 1 0 0 17.6h1.4a1.7 1.7 0 0 0 1.2-2.9 1.7 1.7 0 0 1 1.2-2.9h2.1a3 3 0 0 0 3-3A8.8 8.8 0 0 0 12 3.2z" />
@@ -466,7 +450,6 @@ const GLYPHS: Record<IconName, ReactNode> = {
       <circle cx="17.4" cy="10.6" r="1.15" />
     </>
   ),
-  // 垃圾桶：用于「删除单条 / 清空消息」这类破坏性小动作
   trash: (
     <>
       <path d="M4.6 7h14.8" />
@@ -475,24 +458,18 @@ const GLYPHS: Record<IconName, ReactNode> = {
       <path d="M10.4 10.8v5.4M13.6 10.8v5.4" />
     </>
   ),
-  // GitHub 官方标志（实心剪影，故在 FILLED 里声明为填充型；描边调细见调用处）
   github: (
     <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
   ),
 }
 
-/** 纯色填充型图标（用于小圆点/装饰） */
 const FILLED = new Set<IconName>(['github'])
 
 interface IconProps {
   name: IconName
-  /** 图标尺寸（px） */
   size?: number
-  /** 是否使用彩色圆形/圆角芯片底 */
   chip?: boolean
-  /** 自定义主色，默认取图标内置配色 */
   color?: string
-  /** 线宽，默认 1.9 */
   strokeWidth?: number
   className?: string
   style?: CSSProperties

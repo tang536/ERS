@@ -1,10 +1,5 @@
 import Icon from '@/components/Icon'
 
-/**
- * 生成页码序列：总页数很多时用省略号折叠中间页，
- * 始终保留 首页/末页 与当前页邻域，保证任意页都能一两下点到。
- * 例：1 … 4 5 6 … 20
- */
 function pageNumbers(current: number, total: number): (number | '…')[] {
   if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1)
   const pages = new Set<number>([1, total, current])
@@ -23,14 +18,6 @@ function pageNumbers(current: number, total: number): (number | '…')[] {
   return out
 }
 
-/**
- * 分页条：同类车辆（或订单/客户）数量很多时，列表不可能一次全展示，
- * 用分页把「信息量」切成可消化的页。受控组件：page/pageSize 由父级持有，
- * 父级据此切片数据；这里只负责翻页交互与页码展示。
- *
- * 每页条数可选（onPageSizeChange 存在时才显示）：对账时要一眼扫完几十行，
- * 固定 10 条得翻三四页，给个 20/50/100 的出口。
- */
 export default function Pagination({
   total, page, pageSize, onChange, onPageSizeChange, pageSizes = [10, 20, 50, 100],
 }: {

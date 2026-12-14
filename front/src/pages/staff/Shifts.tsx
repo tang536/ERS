@@ -6,12 +6,6 @@ import { fmtDT } from '@/utils/datetime'
 import { money } from '@/utils/money'
 import type { Shift } from '@/types'
 
-/**
- * 交接班（班次现金对账）。
- *
- * 交班金额不是手填的：系统按「开班时间 ~ 当前时刻」汇总 payment_record 各渠道净额
- * （收款减退款），前台只需录入实点现金，差额必须写原因。
- */
 export default function Shifts() {
   const { toast, confirm } = useUI()
   const [current, setCurrent] = useState<Shift | null>(null)
@@ -64,7 +58,6 @@ export default function Shifts() {
 
   const openClose = () => {
     if (!current) return
-    // 默认带出「账面应存现金」，前台只需按抽屉实际金额微调
     setActualCash(String((current.openingCash + current.cashCollected).toFixed(2)))
     setCloseNote('')
     setCloseModal(true)
@@ -273,7 +266,6 @@ export default function Shifts() {
   )
 }
 
-/** 实点金额与账面不一致时需要说明原因 */
 function diffNeedsNote(actual: string, expected: number): boolean {
   const cash = Number(actual)
   if (!Number.isFinite(cash)) return false

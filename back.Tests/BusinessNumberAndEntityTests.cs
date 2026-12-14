@@ -3,7 +3,6 @@ using ERental.Services;
 
 namespace ERental.Tests;
 
-/// <summary>单号生成与实体校验：唯一、可读、不可枚举</summary>
 public class BusinessNumberAndEntityTests
 {
     [Fact]

@@ -4,12 +4,6 @@ using ERental.Data;
 
 namespace ERental.Models;
 
-/// <summary>
-/// 支付渠道对账流水：记录「渠道查单补账」和「对不上的差异」，供管理员事后核对。
-///
-/// 这是一张运维表，不参与业务备份清单（与 pay_notify_log 同口径）：
-/// 它记的是「系统与通道之间的差异」，恢复业务数据时不需要把旧差异一并带回。
-/// </summary>
 [Table("pay_reconcile_log")]
 public class PayReconcileLog
 {
@@ -23,26 +17,21 @@ public class PayReconcileLog
     [Column("id")]
     public long Id { get; init; }
 
-    ///<summary>渠道名（支付宝/微信/银行卡）；巡检汇总行为「系统」</summary>
     [MaxLength(ChannelMaxLength)]
     [Column("channel")]
     public string Channel { get; private set; } = string.Empty;
 
-    ///<summary>通道侧商户订单号（补缴单为 SP- 单号，首付款为租赁订单号）</summary>
     [MaxLength(OrderNoMaxLength)]
     [Column("order_no")]
     public string OrderNo { get; private set; } = string.Empty;
 
-    ///<summary>本地支付流水 ID；巡检汇总行为空</summary>
     [Column("pay_id")]
     public int? PayId { get; private set; }
 
-    ///<summary>处理前的本地状态</summary>
     [MaxLength(StatusMaxLength)]
     [Column("local_status")]
     public string LocalStatus { get; private set; } = string.Empty;
 
-    ///<summary>渠道返回的状态（拿不到时为 NULL）</summary>
     [MaxLength(StatusMaxLength)]
     [Column("channel_status")]
     public string? ChannelStatus { get; private set; }
@@ -53,7 +42,6 @@ public class PayReconcileLog
     [Column("channel_amount", TypeName = "decimal(10,2)")]
     public decimal? ChannelAmount { get; private set; }
 
-    ///<summary>处理动作：已补账 / 待人工核对 / 巡检</summary>
     [MaxLength(ActionMaxLength)]
     [Column("action")]
     public string Action { get; private set; } = string.Empty;
@@ -65,7 +53,6 @@ public class PayReconcileLog
     [Column("created_at")]
     public DateTime CreatedAt { get; private set; } = AppClock.Now;
 
-    ///<summary>新建一条对账记录：文本列统一去空格并按列宽截断，避免脏数据把整批写入拖垮</summary>
     public static PayReconcileLog Create(string channel, string? orderNo, int? payId, string? localStatus,
         string? channelStatus, decimal localAmount, decimal? channelAmount, string action, string? detail) => new()
         {

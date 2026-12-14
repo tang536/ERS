@@ -7,7 +7,6 @@ import type { Appointment, ReturnRequest, SupportTicket, PricingRule, SparePart,
 
 const T = ({ children }: { children: React.ReactNode }) => <div className="ext-panel-title">{children}</div>
 
-/** 到店预约：订单页顶部入口，只列待确认/今日预约，不单独占菜单。 */
 export function AppointmentPanel({ onChanged }: { onChanged?: () => void }) {
   const { toast } = useUI()
   const [rows, setRows] = useState<Appointment[]>([])
@@ -57,7 +56,6 @@ export function AppointmentPanel({ onChanged }: { onChanged?: () => void }) {
   )
 }
 
-/** 还车预登记：结算页入口，门店按登记时间提前备车、验车。 */
 export function ReturnRequestPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<ReturnRequest[]>([])
@@ -108,12 +106,10 @@ export function ReturnRequestPanel() {
   )
 }
 
-/** 客服工单：运营配置页签，回复即关闭。 */
 export function TicketPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<SupportTicket[]>([])
   const [loading, setLoading] = useState(true)
-  /** 自定义回复弹窗：不用浏览器原生 prompt，它不能换行、在手机上还会被键盘挡住 */
   const [replyTarget, setReplyTarget] = useState<SupportTicket | null>(null)
   const [replyText, setReplyText] = useState('')
   const [replySaving, setReplySaving] = useState(false)
@@ -207,7 +203,6 @@ export function TicketPanel() {
   )
 }
 
-/** 动态定价：运营配置页签，只维护规则，不改订单历史价。 */
 export function PricingPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<PricingRule[]>([])
@@ -265,7 +260,6 @@ export function PricingPanel() {
   )
 }
 
-/** 备件库存：维保页签内，低库存高亮，入库即加数。 */
 export function SparePartPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<SparePart[]>([])
@@ -327,7 +321,6 @@ export function SparePartPanel() {
   )
 }
 
-/** 开放 API：系统配置页，生成后只显示一次明文 Key。 */
 export function ApiKeyPanel() {
   const { toast } = useUI()
   const [rows, setRows] = useState<ApiKey[]>([])

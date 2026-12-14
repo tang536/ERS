@@ -6,7 +6,6 @@ type Props = {
   start: string
   end: string
   onChange: (start: string, end: string) => void
-  /** true 时值格式为 YYYY-MM-DDTHH:mm；false 为 YYYY-MM-DD */
   withTime?: boolean
   minDate?: string
   className?: string
@@ -37,12 +36,6 @@ const rangeText = (v: string, withTime?: boolean) => {
   return withTime ? v.replace('T', ' ') : v
 }
 
-/**
- * 日期区间选择器：一个日历完成起止选择。
- *
- * 交互与用户要求一致：第一次点击是开始日；第二次点击若晚于开始日则为结束日，
- * 否则视为重新开始（清空结束日，以本次点击作为新的开始日）。
- */
 export default function DateRangeCalendar({
   start, end, onChange, withTime, minDate, className = '', placeholder = '选择日期区间',
 }: Props) {
@@ -82,8 +75,6 @@ export default function DateRangeCalendar({
     if (r) {
       const width = Math.min(336, window.innerWidth - 24)
       const left = Math.min(Math.max(8, r.left), window.innerWidth - width - 8)
-      // 日历（含起止时间）约 430px 高；下方放不下时整体上移，
-      // 避免手机端底部被裁掉看不到「完成」。
       const estimated = withTime ? 430 : 370
       let top = r.bottom + 6
       if (top + estimated > window.innerHeight - 8) {

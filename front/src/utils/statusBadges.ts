@@ -1,7 +1,3 @@
-/**
- * 全站共享的状态徽标颜色地图：员工端、顾客端与仪表报表共用同一份。
- * 同一状态在任何页面显示的颜色一致；调用方读取不存在的键仍用 fallback（`|| 'status-default'` 等）。
- */
 export const ORDER_BADGE: Record<string, string> = {
   '待支付': 'status-warning',
   '已支付': 'status-primary',

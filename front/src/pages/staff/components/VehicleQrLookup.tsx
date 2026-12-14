@@ -9,26 +9,12 @@ import { VEHICLE_BADGE } from '@/utils/statusBadges'
 
 interface VehicleQrLookupProps {
   onClose: () => void
-  /** 传了回调就显示「选择该车辆」按钮（创建订单页用它回填车辆） */
   onPick?: (detail: VehicleQrDetail) => void
   pickLabel?: string
 }
 
 const fmt = (v?: string) => fmtDT(v)
 
-/**
-/**
- * 扫码查询弹窗（需求 4.2.2「扫码可快速查看车辆档案与租赁记录」；
- * 需求「扫码设备接口」支持 USB 二维码扫码枪）。
- *
- * 扫码枪对页面而言就是一个「飞快敲键盘 + 回车」的输入设备，
- * 所以这里不需要任何硬件对接：输入框自动聚焦，回车即查询，
- * 也允许直接手工粘贴二维码原文或车辆编号。
- * 输入框失焦时（例如点到别处）会自动夺回焦点，保证扫码枪的下一次扫描仍然生效。
- *
- * 另有「主动扫码」按钮：调用设备摄像头对准二维码扫描（QrScanner），
- * 识别成功后自动回填并查询。摄像头需安全上下文（localhost 或 HTTPS）才可用。
- */
 export default function VehicleQrLookup({ onClose, onPick, pickLabel = '选择该车辆' }: VehicleQrLookupProps) {
   const { toast } = useUI()
   const [code, setCode] = useState('')
@@ -44,8 +30,6 @@ export default function VehicleQrLookup({ onClose, onPick, pickLabel = '选择�
     if (!v) { toast('请扫描二维码或输入车辆编号', 'warning'); inputRef.current?.focus(); return }
     setLoading(true)
     try {
-      // 注意：api 拦截器已经把响应解包成后端统一的 ApiResponse，
-      // 真正的业务数据在 .data 里，少一层解包会让 detail.orders 变成 undefined
       const res: any = await vehicleApi.byQrCode(v)
       setDetail(res.data)
     } catch (e: any) {
@@ -58,7 +42,6 @@ export default function VehicleQrLookup({ onClose, onPick, pickLabel = '选择�
     }
   }
 
-  /** 摄像头扫描命中：回填输入框并立即查询 */
   const handleScan = (text: string) => {
     setScanning(false)
     setCode(text)

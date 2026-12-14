@@ -2,48 +2,31 @@ using System.Security.Cryptography;
 using Microsoft.Extensions.Caching.Memory;
 using SkiaSharp;
 
+// 滑块验证码：服务端生成背景图与缺口位置，校验偏移后签发一次性票据（120 秒有效）。
 namespace ERental.Services;
 
-/// <summary>
-/// 登录滑动拼图验证。
-///
-/// 服务端现场画一张带缺口的背景图和一块同形状的拼图块，前端只拿得到 PNG 与坐标，
-/// 正确答案（缺口横向位置）留在服务端缓存里。用户拖动滑块把拼图对进缺口后，
-/// 调 verify 接口校验偏移；通过后签发一张 5 分钟、一次性、绑定 IP 的登录票据，
-/// 登录接口只认这张票据——不能拿“验证通过”的布尔值直接登录。
-///
-/// 与字符验证码相比，拼图验证的答案不是可读文本，脚本必须先拿到图再做缺口识别；
-/// 加上随机底色、噪声、干扰曲线与每次不同的拼图形状，抬高批量破解成本。
-/// </summary>
 public sealed class SliderCaptchaService(IMemoryCache cache)
 {
-    /// <summary>拼图挑战有效期：2 分钟，够用户看清并拖动。</summary>
     public const int ExpiresInSeconds = 120;
 
-    /// <summary>票据有效期：验证通过后 5 分钟内必须完成登录。</summary>
     public const int TicketExpiresInSeconds = 300;
 
     public const int Width = 340;
     public const int Height = 190;
     public const int PieceSize = 48;
 
-    /// <summary>拼图凸起半径；图片四周留出同等内边距，避免凸起被裁掉。</summary>
     private const int Bump = 9;
 
-    /// <summary>拼图块画布尺寸（含凸起外扩）。</summary>
     public const int PieceCanvas = PieceSize + (Bump * 2);
 
-    /// <summary>允许的横向误差（像素）。太严会让人手抖永远对不上，太松则失去校验意义。</summary>
     private const int Tolerance = 7;
 
     private const string ChallengePrefix = "auth:slider:";
     private const string TicketPrefix = "auth:slider-ticket:";
 
-    /// <summary>生成一张新挑战，返回背景图、拼图块与前端定位所需尺寸。</summary>
     public SliderChallenge Create(string? clientIp)
     {
         var id = Guid.NewGuid().ToString("N");
-        // 缺口位置随机，但要给右侧凸起和外边距留空间
         var targetX = RandomNumberGenerator.GetInt32(Bump + 16, Width - PieceCanvas - 12);
         var targetY = RandomNumberGenerator.GetInt32(12, Height - PieceCanvas - 12);
 
@@ -65,10 +48,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
             ExpiresInSeconds);
     }
 
-    /// <summary>
-    /// 校验滑块偏移。无论对错挑战都只给一次机会；通过后返回一次性登录票据。
-    /// 返回 null 表示校验失败（调用方统一提示“验证未通过，请重试”）。
-    /// </summary>
     public string? Verify(string? id, int offset, string? clientIp)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
@@ -81,7 +60,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
         }
         catch (Exception)
         {
-            // 缓存故障时按失败处理，绝不因为“验证服务出错”而放行
             return null;
         }
         cache.Remove(key);
@@ -94,7 +72,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
         return ticket;
     }
 
-    /// <summary>登录时消费票据：一次性、绑定 IP，消费后立即删除。</summary>
     public bool ConsumeTicket(string? ticket, string? clientIp)
     {
         if (string.IsNullOrWhiteSpace(ticket)) return false;
@@ -113,7 +90,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
             && string.Equals(entry.Ip, NormalizeIp(clientIp), StringComparison.Ordinal);
     }
 
-    /// <summary>仅供本机开发/端到端测试读取缺口位置；生产环境控制器不会暴露该路由。</summary>
     public int? Peek(string? id)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
@@ -128,7 +104,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
         return $"data:image/png;base64,{Convert.ToBase64String(data.ToArray())}";
     }
 
-    /// <summary>画一张足够“花”的底图：渐变、色块、曲线、点阵与暗角，避免纯色让缺口过于显眼。</summary>
     private static SKImage RenderBackground()
     {
         var rnd = new Random(RandomNumberGenerator.GetInt32(int.MaxValue));
@@ -147,7 +122,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
             canvas.DrawRect(0, 0, Width, Height, paint);
         }
 
-        // 大色块：低透明度圆与圆角矩形，打乱边缘
         for (var i = 0; i < 7; i++)
         {
             using var paint = new SKPaint
@@ -159,7 +133,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
             canvas.DrawCircle(rnd.Next(0, Width), rnd.Next(0, Height), r, paint);
         }
 
-        // 弧形/斜向干扰线
         using (var paint = new SKPaint { IsAntialias = true })
         {
             for (var i = 0; i < 6; i++)
@@ -176,7 +149,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
             }
         }
 
-        // 细点阵
         using (var paint = new SKPaint { IsAntialias = true })
         {
             for (var i = 0; i < 90; i++)
@@ -186,7 +158,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
             }
         }
 
-        // 暗角：让四周压暗，缺口边缘不会因为高对比一眼被识别
         using (var paint = new SKPaint())
         {
             paint.Shader = SKShader.CreateRadialGradient(
@@ -200,7 +171,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
         return surface.Snapshot();
     }
 
-    /// <summary>从底图裁出拼图块：先按缺口坐标平移整张底图，再用拼图路径裁剪。</summary>
     private static SKImage RenderPiece(SKImage background, int targetX, int targetY)
     {
         using var surface = SKSurface.Create(new SKImageInfo(PieceCanvas, PieceCanvas, SKColorType.Rgba8888, SKAlphaType.Premul));
@@ -213,7 +183,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
         canvas.DrawImage(background, -targetX, -targetY);
         canvas.Restore();
 
-        // 拼图块描边与内阴影：让它在深色/浅色底图上都能看清
         using (var shadow = new SKPaint
         {
             IsAntialias = true,
@@ -235,7 +204,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
         return surface.Snapshot();
     }
 
-    /// <summary>在底图上画出同形状的暗色缺口与白色描边。</summary>
     private static SKImage RenderHole(SKImage background, int holeX, int holeY)
     {
         using var surface = SKSurface.Create(new SKImageInfo(Width, Height, SKColorType.Rgba8888, SKAlphaType.Premul));
@@ -264,36 +232,28 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
         return surface.Snapshot();
     }
 
-    /// <summary>
-    /// 拼图路径：正方形四边各带一个凸起，凸起方向交替向外/向内。
-    /// 坐标以拼图块可视矩形的左上角为原点；凸起会超出 0..size，因此调用方必须留 padding。
-    /// </summary>
     private static SKPath BuildJigsawPath(float x, float y, float size, float bump)
     {
         var path = new SKPath();
         path.MoveTo(x, y);
-        // 上边：中间向上凸
         path.LineTo(x + (size * .34f), y);
         path.CubicTo(
             x + (size * .34f), y - bump,
             x + (size * .66f), y - bump,
             x + (size * .66f), y);
         path.LineTo(x + size, y);
-        // 右边：中间向右凸
         path.LineTo(x + size, y + (size * .34f));
         path.CubicTo(
             x + size + bump, y + (size * .34f),
             x + size + bump, y + (size * .66f),
             x + size, y + (size * .66f));
         path.LineTo(x + size, y + size);
-        // 下边：中间向下凸
         path.LineTo(x + (size * .66f), y + size);
         path.CubicTo(
             x + (size * .66f), y + size + bump,
             x + (size * .34f), y + size + bump,
             x + (size * .34f), y + size);
         path.LineTo(x, y + size);
-        // 左边：中间向左凸
         path.LineTo(x, y + (size * .66f));
         path.CubicTo(
             x - bump, y + (size * .66f),
@@ -306,7 +266,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
 
     private static (SKColor Base, SKColor Mid, SKColor Light, SKColor Accent) PickPalette(Random rnd)
     {
-        // 六套低饱和但彼此有对比的配色，避免每次都长得一样
         var palettes = new[]
         {
             (new SKColor(0x16, 0x2A, 0x4A), new SKColor(0x1E, 0x5C, 0x8A), new SKColor(0x5A, 0xC8, 0xD8), new SKColor(0xF2, 0xB0, 0x5E)),
@@ -323,7 +282,6 @@ public sealed class SliderCaptchaService(IMemoryCache cache)
     private sealed record TicketEntry(string Ip);
 }
 
-/// <summary>滑动挑战：背景图/拼图块均为 data URL，尺寸用于前端按比例定位。</summary>
 public sealed record SliderChallenge(
     string Id,
     string BackgroundDataUrl,

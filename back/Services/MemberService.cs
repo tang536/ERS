@@ -9,27 +9,22 @@ using System.Text.Json;
 
 namespace ERental.Services;
 
-///<summary>会员自助购买（顾客端）：选等级</summary>
 public partial class MemberService(AppDbContext db, LogService log, ILogger<MemberService> logger)
 {
     private readonly AppDbContext _db = db;
     private readonly LogService _log = log;
     private readonly ILogger<MemberService> _logger = logger;
 
-    ///<summary>待支付购买意向的配置键前缀</summary>
     private const string PayPrefix = "memberpay.";
 
-    ///<summary>待支付意向有效期（小时）：超时未支付视为过期，入账与状态查询都会拒绝</summary>
     public const int PendingExpireHours = 24;
 
-    ///<summary>会员中心的全部信息：当前等级+可选购买项+本人购买记录</summary>
     public async Task<MemberCenterDto> GetCenter(int customerId)
     {
         var c = await _db.Customers.AsNoTracking().FirstOrDefaultAsync(x => x.CustomerId == customerId) ?? throw new BusinessException("客户不存在");
 
         var rights = await _db.MemberRights.AsNoTracking().OrderBy(m => m.Discount).ToListAsync();
 
-        //3NF：当前折扣按等级关联权益表，不再读档案冗余列
         var currentDiscount = await MemberDiscountLookup.OfLevelAsync(_db, c.MemberLevel);
         var options = rights.Select(m => new MemberOptionDto
         {
@@ -38,11 +33,9 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
             Price = m.PurchasePrice ?? 0m,
             RightsDesc = m.RightsDesc,
             IsCurrent = m.MemberLevel == c.MemberLevel,
-            //降级没有意义（已付的钱退不回），只列出比当前更优惠的等级
             CanBuy = m.MemberLevel != c.MemberLevel && m.Discount < currentDiscount
         }).ToList();
 
-        //购买记录从操作日志里取本人条目（payment_record 记不了无订单的支付）
         var history = await _db.SystemLogs.AsNoTracking().Where(l => l.CustomerId == customerId && l.OperateModule == "会员购买" && (l.OperateContent ?? string.Empty).Contains("购买会员")).OrderByDescending(l => l.OperateTime).Take(10).Select(l => new MemberPurchaseDto
         {
             Action = l.OperateContent ?? string.Empty,
@@ -59,7 +52,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         };
     }
 
-    ///<summary>发起会员购买：校验通过后生成 HY 交易号</summary>
     public async Task<(string TradeNo, decimal Price)> CreatePurchase(int customerId, string level, string? payType)
     {
         var c = await _db.Customers.AsNoTracking().FirstOrDefaultAsync(x => x.CustomerId == customerId) ?? throw new BusinessException("客户不存在");
@@ -69,7 +61,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
 
         if (c.MemberLevel == level) throw new BusinessException($"您已是{level}，无需重复购买");
 
-        //折扣是「越小越优惠」，新等级折扣不低于当前即为降级（当前折扣按等级关联权益表）
         var current = await MemberDiscountLookup.OfLevelAsync(_db, c.MemberLevel);
         if (right.Discount >= current) throw new BusinessException($"不能降级：{level}的折扣不如您当前的{c.MemberLevel}");
 
@@ -77,14 +68,11 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         if (price <= 0) throw new BusinessException($"「{level}」暂未开放购买，请联系管理员定价");
 
         var pay = string.IsNullOrWhiteSpace(payType) ? "支付宝" : payType.Trim();
-        //HY 交易号是 memberpay.* 支付意向的临时凭证
         var no = BusinessNumber.New("HY");
 
-        //顺手清理超过有效期的遗留意向（含已完成标记的）
         var stale = await _db.SystemConfigs.Where(x => x.ConfigKey.StartsWith(PayPrefix) && x.UpdateTime < AppClock.Now.AddHours(-PendingExpireHours)).ToListAsync();
         _db.SystemConfigs.RemoveRange(stale);
 
-        //暂存意向
         var json = JsonSerializer.Serialize(new Dictionary<string, string>
         {
             ["c"] = customerId.ToString(),
@@ -102,10 +90,8 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         return (no, price);
     }
 
-    ///<summary>会员购买入账（幂等）：支付成功（回调验签通过/查单确认）后调用</summary>
     public async Task<(bool Ok, string Message, decimal Amount, string AlipayTradeNo)> ApplyPaidPurchaseAsync(string tradeNo, string alipayTradeNo, string payType, decimal paidAmount) => await DbConcurrency.RunAsync(async () =>
         {
-            //「意向行+客户行」两把锁必须在同一事务里：先锁意向，再锁客户
             await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             try
             {
@@ -121,18 +107,15 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
             }
         }, _logger, "会员购买入账", reset: () => _db.ChangeTracker.Clear());
 
-    ///<summary>意向是否已过期</summary>
     private static bool IsIntentExpired(Dictionary<string, string> intent)
     {
         if (!intent.TryGetValue("ts", out var ts)) return false;
         if (!DateTime.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.None, out var t)) return false;
-        return AppClock.Now - t > TimeSpan.FromHours(PendingExpireHours);//NOSONAR 本地时区时间戳与本地时间比较，语义要求一致
+        return AppClock.Now - t > TimeSpan.FromHours(PendingExpireHours);
     }
 
-    ///<summary>入账本体（容器事务由调用方持有，这里只读锁内的最新值并做业务判定）</summary>
     private async Task<(bool Ok, string Message, decimal Amount, string AlipayTradeNo)> ApplyPaidPurchaseCoreAsync(string tradeNo, string alipayTradeNo, string payType, decimal paidAmount)
     {
-        //锁住意向行
         var cfg = await DbRowLock.LockConfigAsync(_db, PayPrefix + tradeNo);
         if (cfg == null) return (false, "会员购买记录不存在或已过期。", 0m, "");
 
@@ -140,32 +123,27 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         try { intent = JsonSerializer.Deserialize<Dictionary<string, string>>(cfg.ConfigValue ?? "{}") ?? new Dictionary<string, string>(); }
         catch { return (false, "会员购买意向数据损坏，请联系管理员。", 0m, ""); }
 
-        //幂等：已完成标记直接确认成功，不重复升级
         if (intent.TryGetValue("done", out _)) return (true, "该笔会员购买已完成。", decimal.Parse(intent.GetValueOrDefault("p", "0"), CultureInfo.InvariantCulture), intent.GetValueOrDefault("alipay", ""));
 
-        //过期保护：意向创建超过有效期不再入账（钱已付需人工对账）
         if (IsIntentExpired(intent)) return (false, "会员购买意向已过期，请联系管理员人工核对退款。", 0m, "");
         var customerId = int.Parse(intent.GetValueOrDefault("c", "0"));
         var level = intent.GetValueOrDefault("l", "");
         var price = decimal.Parse(intent.GetValueOrDefault("p", "0"), CultureInfo.InvariantCulture);
 
-        //金额核对
         if (Math.Abs(paidAmount - price) > 0.01m) return (false, $"支付金额不符：实付 ¥{paidAmount:0.00}，应付 ¥{price:0.00}。", 0m, "");
 
         var c = await DbRowLock.LockCustomerAsync(_db, customerId);
         if (c == null) return (false, "购买客户不存在，入账失败。", 0m, "");
 
-        //入账时刻重新校验：等待支付期间档案可能被工作人员调整过
         if (c.AccountStatus == "已注销")
         {
             await _log.WriteLog(null, $"会员购买 {tradeNo} 入账失败：账号已注销（实付 ¥{price:0.##}，收款交易号 {alipayTradeNo}），需人工退款", "会员购买", "失败", customerId: customerId);
-            return (true, "该客户账号已注销，款项需人工退款处理。", price, alipayTradeNo);//钱已收，标记受理成功避免支付宝无限重推
+            return (true, "该客户账号已注销，款项需人工退款处理。", price, alipayTradeNo);
         }
         var right = await _db.MemberRights.AsNoTracking().FirstOrDefaultAsync(m => m.MemberLevel == level);
         if (right == null) return (false, $"会员等级「{level}」已被删除，入账失败，需人工处理。", 0m, "");
         if (c.MemberLevel == level)
         {
-            //等待期间已被工作人员调到同等级：视为完成，不再改档案
             MarkDone(cfg, price, alipayTradeNo);
             await _db.SaveChangesAsync();
             return (true, "该客户已是目标等级。", price, alipayTradeNo);
@@ -173,7 +151,7 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
 
         var oldLevel = c.MemberLevel;
         c.ChangeMemberLevel(right.MemberLevel);
-        c.BumpVersion();//与员工编辑/注销互斥的乐观并发
+        c.BumpVersion();
         try
         {
             MarkDone(cfg, price, alipayTradeNo);
@@ -189,7 +167,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         return (true, $"会员已升级为{right.MemberLevel}。", price, alipayTradeNo);
     }
 
-    ///<summary>意向原地标记完成（保留键供状态查询与幂等判断，24 小时后随下一次发起购买时清理）</summary>
     private static void MarkDone(SystemConfig cfg, decimal price, string alipayTradeNo)
     {
         cfg.SetValue(JsonSerializer.Serialize(new Dictionary<string, string>
@@ -201,7 +178,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         }));
     }
 
-    ///<summary>读取购买意向/完成状态（供{HY号}/status 轮询）：返回归属顾客，供控制器做越权校验</summary>
     public async Task<(bool Done, decimal Amount, string AlipayTradeNo, DateTime CreateTime, bool Exists, int CustomerId)> GetPurchaseView(string tradeNo)
     {
         var cfg = await _db.SystemConfigs.AsNoTracking().FirstOrDefaultAsync(x => x.ConfigKey == PayPrefix + tradeNo);
@@ -211,20 +187,17 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
             var intent = JsonSerializer.Deserialize<Dictionary<string, string>>(cfg.ConfigValue ?? "{}") ?? new Dictionary<string, string>();
             var done = intent.ContainsKey("done");
             var price = decimal.Parse(intent.GetValueOrDefault("p", "0"), CultureInfo.InvariantCulture);
-            //时间戳解析失败时 ts 保持 default(DateTime)，与原「忽略返回值」的语义一致
             _ = DateTime.TryParse(intent.GetValueOrDefault("ts", ""), CultureInfo.InvariantCulture, DateTimeStyles.None, out var ts);
             var customerId = int.TryParse(intent.GetValueOrDefault("c", "0"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var cid) ? cid : 0;
             return (done, price, intent.GetValueOrDefault("alipay", ""), ts, true, customerId);
         }
         catch (Exception ex)
         {
-            //反序列化失败等异常保留类型与堆栈
             _logger.LogWarning(ex, "会员购买意向 {TradeNo} 数据解析失败，按未完成状态返回", tradeNo);
             return (false, 0m, "", default, true, 0);
         }
     }
 
-    ///<summary>管理员侧：会员类型（权益）列表+每个类型下的客户数</summary>
     public async Task<List<MemberRightsDto>> GetRights()
     {
         var rights = await _db.MemberRights.AsNoTracking().OrderBy(m => m.Discount).ToListAsync();
@@ -241,7 +214,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         })];
     }
 
-    ///<summary>新增会员类型：等级名唯一、折扣 0</summary>
     public async Task<MemberRightsDto> CreateRight(MemberRightSaveRequest dto, int operatorId)
     {
         var level = (dto.MemberLevel ?? string.Empty).Trim();
@@ -269,7 +241,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         };
     }
 
-    ///<summary>编辑会员类型：折扣/购买价即改即生效</summary>
     public async Task UpdateRight(int id, MemberRightSaveRequest dto, int operatorId)
     {
         ValidateDiscount(dto.Discount);
@@ -293,10 +264,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
         if (d is < 0.5m or > 1m) throw new BusinessException("折扣需在 0.5 ~ 1 之间（5 折 ~ 不打折）");
     }
 
-    /// <summary>
-    /// 权益说明只写折扣以外的真实权益。像「95折」「9.5 折」「无折扣」这类，
-    /// 折扣列已经精确表达，重复写会在会员页出现两遍，直接拒绝并给出改写方向。
-    /// </summary>
     private static void ValidateRightsDesc(string? desc)
     {
         var text = (desc ?? string.Empty).Replace(" ", string.Empty).Trim();
@@ -317,7 +284,6 @@ public partial class MemberService(AppDbContext db, LogService log, ILogger<Memb
 
     private static string PriceSuffix(decimal? p) => p.HasValue ? $"，购买价 ¥{p.Value:0.##}" : "（未开放购买）";
 
-    ///<summary>某客户的会员购买/调整记录（操作日志），供「客户管理」页查看</summary>
     public async Task<List<MemberPurchaseDto>> GetMemberHistory(int customerId)
     {
         return await _db.SystemLogs.AsNoTracking().Where(l => l.CustomerId == customerId && (l.OperateModule == "会员购买" || l.OperateModule == "会员管理")).OrderByDescending(l => l.OperateTime).Take(20).Select(l => new MemberPurchaseDto

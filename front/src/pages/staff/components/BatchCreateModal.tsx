@@ -3,7 +3,6 @@ import { useUI } from '@/components/UIProvider'
 import { vehicleApi } from '@/api'
 import Icon from '@/components/Icon'
 
-/** 批量新增里每行可填的字段（不含图片/二维码，批量建档只落核心档案） */
 interface BatchRow {
   vehicleNo: string
   brand: string
@@ -14,7 +13,6 @@ interface BatchRow {
   vehicleStatus: string
 }
 
-/** 建档下拉里可选的状态：不含「在租」（在租由开单产生，后端也会强制归正为「空闲」） */
 const SELECTABLE_STATUSES = ['空闲', '维保', '报废']
 
 const emptyRow = (): BatchRow => ({
@@ -22,25 +20,12 @@ const emptyRow = (): BatchRow => ({
   vehicleStatus: '空闲',
 })
 
-/**
- * 批量新增车辆弹窗。
- *
- * 入口形态：一张可增删行的表格，每行即一辆待建档车辆（核心字段：车牌号/品牌/车架号/购入价/日租金/押金/状态）。
- * 额外提供「从 Excel / 表格粘贴导入」：把从表格复制的多列文本粘进文本框即可一键转成多行，
- * 列顺序 = 车牌号 / 品牌 / 车架号 / 购入价 / 日租金 / 押金（Tab 或逗号分隔），契合门店批量入库的真实工作流。
- *
- * 提交策略：先剔除完全空白的行，再逐行做前端必填/非负校验，最后调后端批量接口；
- * 后端逐条创建、逐条校验，失败项不影响其它项。结果回显「成功 N / 共 M」，并把失败行逐条列出，
- * 方便管理员修正后再次提交。
- */
 export default function BatchCreateModal({ onClose, onDone }: {
   onClose: () => void
   onDone: () => void
 }) {
   const { toast } = useUI()
   const [rows, setRows] = useState<BatchRow[]>([emptyRow()])
-  /** 本批公共信息：同批次同型号的车，品牌/日租金/押金/状态往往一致，
-   *  填一次「应用到全部行」即可，每行只改车牌号与车架号。 */
   const [common, setCommon] = useState<Pick<BatchRow, 'brand' | 'dailyRent' | 'deposit' | 'vehicleStatus'>>({
     brand: '', dailyRent: '', deposit: '', vehicleStatus: '空闲',
   })
@@ -51,7 +36,6 @@ export default function BatchCreateModal({ onClose, onDone }: {
   const setRow = (i: number, patch: Partial<BatchRow>) =>
     setRows(prev => prev.map((r, idx) => idx === i ? { ...r, ...patch } : r))
 
-  // 新增行继承当前公共信息，省去逐行重复填写
   const addRow = () => setRows(prev => [...prev, {
     vehicleNo: '', frameNumber: '', buyPrice: '',
     brand: common.brand, dailyRent: common.dailyRent,
@@ -60,7 +44,6 @@ export default function BatchCreateModal({ onClose, onDone }: {
   const removeRow = (i: number) =>
     setRows(prev => (prev.length === 1 ? prev : prev.filter((_, idx) => idx !== i)))
 
-  // 把公共信息填到所有行（覆盖各行已填的同字段）；适合「整批同型号」一键铺底
   const applyCommonToAll = () => {
     if (!common.brand.trim() && !common.dailyRent && !common.deposit && common.vehicleStatus === '空闲') {
       toast('请先在上方填写要套用的公共信息', 'warning'); return
@@ -75,7 +58,6 @@ export default function BatchCreateModal({ onClose, onDone }: {
     toast('已把公共信息套用到所有行', 'success')
   }
 
-  /** 从 Excel/表格粘贴：按行、按 Tab/逗号切分，映射到字段；空行忽略 */
   const handlePasteImport = () => {
     const text = pasteText.trim()
     if (!text) { toast('请先粘贴表格内容', 'warning'); return }
@@ -91,7 +73,6 @@ export default function BatchCreateModal({ onClose, onDone }: {
   }
 
   const handleSubmit = async () => {
-    // 剔除完全空白的行（避免用户多留的空行拖慢提交、制造无意义失败）
     const filled = rows.filter(r =>
       r.vehicleNo.trim() || r.brand.trim() || r.frameNumber.trim() ||
       r.buyPrice || r.dailyRent || r.deposit)
@@ -99,7 +80,6 @@ export default function BatchCreateModal({ onClose, onDone }: {
 
     const payload: any[] = []
     for (const r of filled) {
-      // 同行字段为空时，用「本批公共信息」兜底（同型号车只填一次即可）
       const brand = r.brand.trim() || common.brand.trim()
       const dailyRentRaw = r.dailyRent !== '' ? r.dailyRent : common.dailyRent
       const depositRaw = r.deposit !== '' ? r.deposit : common.deposit
@@ -114,7 +94,6 @@ export default function BatchCreateModal({ onClose, onDone }: {
         frameNumber: r.frameNumber.trim() || null,
         buyTime: null,
         buyPrice: r.buyPrice === '' ? 0 : Number(r.buyPrice),
-        // 留空必须传 null（不是 0），否则后端理解为「本车日租金 0 元」
         dailyRent: dailyRentRaw === '' ? null : Number(dailyRentRaw),
         deposit: depositRaw === '' ? null : Number(depositRaw),
         vehicleStatus: r.vehicleStatus,
@@ -137,7 +116,6 @@ export default function BatchCreateModal({ onClose, onDone }: {
   }
 
   const handleClose = () => {
-    // 有成功项时关闭即刷新列表；无成功项也允许关闭（不强制刷新）
     if (result && result.successCount > 0) onDone()
     onClose()
   }
@@ -150,7 +128,7 @@ export default function BatchCreateModal({ onClose, onDone }: {
           <button className="close-btn" onClick={handleClose}><Icon name="close" size={15} /></button>
         </div>
         <div className="modal-body">
-          {/* 同批次同型号：公共信息填一次，一键套用到全部行 */}
+          {}
           <div className="form-group batch-common">
             <div className="batch-table-head">
               <label style={{ margin: 0 }}>本批公共信息（同型号车填一次即可）</label>
@@ -185,7 +163,7 @@ export default function BatchCreateModal({ onClose, onDone }: {
             </div>
           </div>
 
-          {/* 从表格粘贴快速导入：门店批量入库最常见的入口 */}
+          {}
           <div className="form-group">
             <label>从 Excel / 表格粘贴批量导入（可选）</label>
             <textarea
@@ -205,7 +183,7 @@ export default function BatchCreateModal({ onClose, onDone }: {
             </div>
           </div>
 
-          {/* 逐行录入表格：横向可滚动，手机上端不破版 */}
+          {}
           <div className="form-group">
             <div className="batch-table-head">
               <label style={{ margin: 0 }}>车辆清单（共 {rows.length} 行）</label>
@@ -258,7 +236,7 @@ export default function BatchCreateModal({ onClose, onDone }: {
             </div>
           </div>
 
-          {/* 提交结果：逐条明细，成功项不再打扰，失败项逐条点名 */}
+          {}
           {result && (
             <div className="batch-result">
               <div className={`batch-result-summary ${result.successCount === result.total ? 'is-ok' : result.successCount > 0 ? 'is-part' : 'is-fail'}`}>

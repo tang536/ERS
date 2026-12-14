@@ -5,19 +5,6 @@ import Icon from '@/components/Icon'
 import InvoiceModal from './InvoiceModal'
 import { fmtDT } from '@/utils/datetime'
 import { DamagePanel } from './OpsExtAssets'
-/**
- * 订单详情弹窗。
- *
- * 对应需求 4.2.4「订单查询…可查看订单详情、支付记录、续租或退租记录」与
- * 系统操作 #105「查询续租记录」（RenewalController.QueryRenewalRecords，契约图 2-8x / 协作图同号）。
- *
- * 为什么单独开弹窗而不是把字段摊进列表：续租记录是一对多（一张单可能续多次），
- * 摊进列表会让每一列都变成「多值单元格」，筛选与排序全部失真。
- *
- * 支付记录不在这里重复查：支付流水接口是财务专属权限（FinanceOnly），
- * 前台点开详情会被 403；订单小票已含支付方式与费用明细且所有角色可打，
- * 故底部给「打印小票」入口，与列表行内的小票按钮同一实现。
- */
 interface RenewalRecord {
   renewalId: number
   orderId: number
@@ -31,7 +18,6 @@ interface RenewalRecord {
 interface OrderDetailModalProps {
   order: Order
   onClose: () => void
-  /** 打印小票：沿用订单列表的实现，避免两处各写一遍取数与弹窗 */
   onPrint?: (orderId: number) => void
 }
 
@@ -55,7 +41,6 @@ export default function OrderDetailModal({ order, onClose, onPrint }: OrderDetai
   useEffect(() => {
     let alive = true
     setLoading(true)
-    // 时间线与续租记录一起拉：任一失败都不影响另一块展示，也不打断详情阅读。
     const jobs = [
       renewalApi.list(order.orderId)
         .then((res: any) => { if (alive) setRenewals(Array.isArray(res?.data) ? res.data : []) })
@@ -63,7 +48,6 @@ export default function OrderDetailModal({ order, onClose, onPrint }: OrderDetai
       orderApi.timeline(order.orderId)
         .then((res: any) => { if (alive) setTimeline(Array.isArray(res?.data?.events) ? res.data.events : []) })
         .catch(() => { if (alive) setTimeline([]) }),
-      // 合同存证是按订单号反查的，查不到就整块不渲染，不在订单详情里塞空区块
       opsApi.contracts(order.orderNo)
         .then((res: any) => { if (alive) setContracts(Array.isArray(res?.data) ? res.data : []) })
         .catch(() => { if (alive) setContracts([]) }),
@@ -77,7 +61,6 @@ export default function OrderDetailModal({ order, onClose, onPrint }: OrderDetai
   const renewalTotal = renewals.reduce((s, r) => s + Number(r.renewalFee || 0), 0)
   const renewalDays = renewals.reduce((s, r) => s + Number(r.renewalDays || 0), 0)
 
-  /** 重新对合同正文算 SHA-256，和落库的 content_hash 比对；只比哈希，不改合同内容 */
   const verifyContract = async (contractId: number) => {
     setVerifying(contractId)
     setVerifyError('')
@@ -152,12 +135,12 @@ export default function OrderDetailModal({ order, onClose, onPrint }: OrderDetai
             </div>
             <div>
               <span>实际租金</span>
-              {/* 未结算时实际租金为 null：留「—」而不是回填预估值，避免顾客把预估当最终消费 */}
+              {}
               <b>{order.actualRent != null ? `¥${order.actualRent}` : '—'}</b>
             </div>
             <div>
               <span>计价快照</span>
-              {/* 运营改价后老单仍按下单价结算：把快照露出来，前台解释账单时有据可依 */}
+              {}
               <b>
                 {order.dailyRent != null
                   ? `¥${Number(order.dailyRent).toFixed(2)}/天${Number(order.priceFactor || 1) !== 1 ? ` × ${Number(order.priceFactor).toFixed(2)}` : ''}`

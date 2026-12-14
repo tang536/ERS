@@ -5,12 +5,6 @@ import Icon from './Icon'
 import { fmtDT } from '@/utils/datetime'
 import type { Contract } from '@/types'
 
-/**
- * 电子合同弹窗：查看正文 + 手写签名留档。
- *
- * 未签署时展示按当前订单生成的预览，签名后调后端把正文快照、SHA-256 与签名图一起落库；
- * 已签署时只读展示留档正文与签名，不再允许改动。
- */
 export default function ContractModal({ orderId, orderNo, onClose }: {
   orderId: number
   orderNo: string
@@ -21,14 +15,12 @@ export default function ContractModal({ orderId, orderNo, onClose }: {
   const [loading, setLoading] = useState(true)
   const [signing, setSigning] = useState(false)
   const [hasInk, setHasInk] = useState(false)
-  /** 签名区全屏：小屏手写时笔迹更稳，按钮始终贴在签名区右下角 */
   const [signFullscreen, setSignFullscreen] = useState(false)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const drawing = useRef(false)
   const last = useRef<{ x: number; y: number } | null>(null)
   const dirty = useRef(false)
-  /** 切换全屏前先留一份笔迹：画布尺寸变化会清空位图 */
   const inkSnapshot = useRef<string | null>(null)
 
   const signed = contract?.status === '已签署'
@@ -40,11 +32,8 @@ export default function ContractModal({ orderId, orderNo, onClose }: {
       .catch((e: any) => { if (alive) { toast(e?.message || '合同加载失败', 'error'); onClose() } })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-    // onClose 是父组件每次渲染新建的内联函数，放进依赖会导致重复拉取；它在错误分支里只用于收尾
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId, toast])
 
-  // 签名板初始化：每次进入全屏/退出全屏都按 DPR 重建，并把原笔迹等比还原
   useEffect(() => {
     if (loading || signed) return
     const canvas = canvasRef.current
@@ -115,7 +104,6 @@ export default function ContractModal({ orderId, orderNo, onClose }: {
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
-    // 画布位图按 DPR 放大过，clearRect 必须先回到设备像素坐标系再整块清
     ctx.save()
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, canvas.width, canvas.height)
@@ -125,7 +113,6 @@ export default function ContractModal({ orderId, orderNo, onClose }: {
     setHasInk(false)
   }
 
-  /** 全屏切换前留笔迹；退出全屏后按钮回到签名区内部 */
   const toggleFullscreen = () => {
     const canvas = canvasRef.current
     if (canvas && dirty.current) inkSnapshot.current = canvas.toDataURL('image/png')

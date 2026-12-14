@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace ERental.Controllers;
 
-///<summary>消息中心</summary>
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
@@ -20,12 +19,10 @@ public class MessageController(MessageService messages, IEnumerable<INotificatio
 
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>员工看 staff 队列、顾客看 customer 队列</summary>
     private string ReceiverType => User.IsInRole(AuthService.RoleCustomer) ? "customer" : "staff";
 
     private async Task SyncSourcesAsync()
     {
-        //同步是「尽力而为」的旁路
         foreach (var source in _sources)
         {
             try
@@ -39,7 +36,6 @@ public class MessageController(MessageService messages, IEnumerable<INotificatio
         }
     }
 
-    ///<summary>查询自己的消息列表（倒序分页）与未读计数</summary>
     [HttpGet("list")]
     public async Task<IActionResult> ListNotifications([FromQuery] int page = 1, [FromQuery] int pageSize = MessageService.DefaultPageSize)
     {
@@ -56,9 +52,8 @@ public class MessageController(MessageService messages, IEnumerable<INotificatio
         }
     }
 
-    ///<summary>标记已读：body 传 ids</summary>
     [HttpPost("read")]
-    [SkipAudit]   //已读状态属个人阅读偏好，非业务数据变更；高频写日志会淹没真正的业务操作
+    [SkipAudit]
     public async Task<IActionResult> MarkRead([FromBody] NotificationReadRequest? req)
     {
         try
@@ -73,7 +68,6 @@ public class MessageController(MessageService messages, IEnumerable<INotificatio
         }
     }
 
-    ///<summary>一键全部已读：与 同一条路径，等价于 ids 为空</summary>
     [HttpPost("read-all")]
     [SkipAudit]
     public async Task<IActionResult> MarkAllRead()
@@ -90,7 +84,6 @@ public class MessageController(MessageService messages, IEnumerable<INotificatio
         }
     }
 
-    ///<summary>删除（忽略）消息：body 传 ids 删除指定消息</summary>
     [HttpPost("delete")]
     [SkipAudit]
     public async Task<IActionResult> DeleteNotification([FromBody] NotificationReadRequest? req)

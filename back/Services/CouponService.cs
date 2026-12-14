@@ -7,17 +7,12 @@ using System.Text;
 
 namespace ERental.Services;
 
-///<summary>
-/// 优惠券：管理员发券、顾客用券、订单取消时退券。
-/// 券模板与顾客持券分表——模板改价不影响已发出去的券，已领的券在有效期内继续可用。
-///</summary>
 public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConfiguration cfg, IHostEnvironment env, DbLockService locks, ImageStorage images)
 {
     private readonly AppDbContext _db = db;
     private readonly ILogger<CouponService> _logger = logger;
     private readonly DbLockService _locks = locks;
     private readonly ImageStorage _images = images;
-    ///<summary>动态券码签名密钥：复用 JWT 的持久化密钥文件，不在数据库里再存一份明文</summary>
     private readonly byte[] _qrKey = Encoding.UTF8.GetBytes(SigningKeyProvider.Resolve(cfg, env, out _));
     private static readonly TimeSpan QrTokenTtl = TimeSpan.FromMinutes(3);
     private const string QrTokenPrefix = "ERENTAL:COUPON:QT1.";
@@ -65,12 +60,10 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         if (coupon.RedeemCode != null && await _db.Coupons.AnyAsync(c => c.RedeemCode == coupon.RedeemCode && c.CouponId != couponId))
             throw new BusinessException($"兑换码 {coupon.RedeemCode} 已被其他券占用，请换一个");
         await _db.SaveChangesAsync();
-        //保存成功后再删旧图：保存失败时旧图仍然有效
         if (!string.Equals(oldImage, coupon.ImageUrl, StringComparison.OrdinalIgnoreCase)) _images.Delete(oldImage);
         return await _db.Coupons.AsNoTracking().Where(c => c.CouponId == couponId).Select(Projection).FirstAsync();
     }
 
-    ///<summary>上传券图片：统一落盘到 /uploads/coupon/yyyy-MM/，返回相对 URL</summary>
     public Task<string> SaveImageAsync(IFormFile file) => _images.SaveAsync(file, "coupon", "coupon");
 
     public async Task SetStatusAsync(int couponId, string status)
@@ -80,11 +73,8 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         await _db.SaveChangesAsync();
     }
 
-    ///<summary>发券：不指定顾客则发给全部正常账号；库存与每人限领在同一事务内校验</summary>
     public async Task<int> GrantAsync(GrantCouponInput input)
     {
-        // 发券与“我的券”并发领取共用同一把活动锁：库存与每人限领必须在锁内重新计算。
-        // 旧实现把 held 查询放在事务之前，两个并发请求会同时看到“还没领满”，然后双双插入。
         await using var guard = await _locks.TryAcquireAsync($"coupon_grant_{input.CouponId}", TimeSpan.FromSeconds(10))
             ?? throw new BusinessException("该券正在发放，请稍后重试");
 
@@ -94,8 +84,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         var customerIds = input.CustomerIds.Count > 0
             ? await _db.Customers.Where(c => input.CustomerIds.Contains(c.CustomerId) && c.AccountStatus == "正常")
                 .Select(c => c.CustomerId).ToListAsync()
-            // 全量发券不能再 Take(MaxUnpagedRows)：超过上限的顾客会被静默漏发。
-            // 这里取全部符合条件的顾客，库存与每人限领由后续事务统一校验。
             : await _db.Customers.Where(c => c.AccountStatus == "正常")
                 .Select(c => c.CustomerId).ToListAsync();
         if (customerIds.Count == 0) throw new BusinessException("没有可发放的顾客");
@@ -103,7 +91,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         await using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
         try
         {
-            // 已领数量必须在事务/锁内统计，不能再放到事务外。
             var held = await _db.CustomerCoupons.AsNoTracking()
                 .Where(c => c.CouponId == coupon.CouponId && customerIds.Contains(c.CustomerId))
                 .GroupBy(c => c.CustomerId)
@@ -113,7 +100,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
             var targets = customerIds.Where(id => held.GetValueOrDefault(id) < coupon.PerLimit).ToList();
             if (targets.Count == 0) throw new BusinessException("所选顾客均已达到领取上限");
 
-            //库存兜底：不限量（total_qty=0）或剩余量足够才放行，避免并发发券超发
             if (coupon.TotalQty > 0)
             {
                 var affected = await _db.Coupons
@@ -127,7 +113,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
                     .ExecuteUpdateAsync(s => s.SetProperty(c => c.IssuedQty, c => c.IssuedQty + targets.Count));
             }
 
-            //每张发出的券都有唯一码值：顾客端凭码出二维码，前台扫码即可定位到人
             var codes = await GenerateUniqueCodesAsync(targets.Count);
             for (var i = 0; i < targets.Count; i++)
                 _db.CustomerCoupons.Add(CustomerCoupon.Issue(coupon.CouponId, targets[i], coupon.ValidTo, codes[i]));
@@ -144,7 +129,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         }
     }
 
-    ///<summary>顾客端「我的券」：读取前顺带把过期券标记掉，不依赖定时任务</summary>
     public async Task<List<MyCouponDto>> MineAsync(int customerId)
     {
         var now = AppClock.Now;
@@ -152,7 +136,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
             .Where(c => c.CustomerId == customerId && c.Status == CustomerCoupon.StatusUnused && c.ExpireTime < now)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.Status, CustomerCoupon.StatusExpired));
 
-        //历史数据兜底：早期发出的券没有码值，读取时补上，保证每张券都能出二维码
         await EnsureCodesAsync(customerId);
 
         return await _db.CustomerCoupons.AsNoTracking()
@@ -175,7 +158,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
             }).ToListAsync();
     }
 
-    ///<summary>顾客输入兑换码自助领券：码必须由管理员开放，库存与每人限领仍按模板约束</summary>
     public async Task<MyCouponDto> RedeemAsync(int customerId, string rawCode)
     {
         var code = (rawCode ?? string.Empty).Trim().ToUpperInvariant();
@@ -192,7 +174,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         var customer = await _db.Customers.FindAsync(customerId) ?? throw new BusinessException("账号不存在");
         if (customer.AccountStatus != "正常") throw new BusinessException("账号状态异常，暂不能领券");
 
-        // 同一顾客对同一活动串行领取；held 的统计移到事务内，避免两个并发请求同时看到“未领满”。
         await using var guard = await _locks.TryAcquireAsync($"coupon_redeem_{coupon.CouponId}_{customerId}", TimeSpan.FromSeconds(10))
             ?? throw new BusinessException("领取人数较多，请稍后重试");
 
@@ -204,7 +185,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
             var held = await _db.CustomerCoupons.CountAsync(c => c.CouponId == coupon.CouponId && c.CustomerId == customerId);
             if (held >= coupon.PerLimit) throw new BusinessException($"该券每人限领 {coupon.PerLimit} 张，你已领满");
 
-            //库存用条件更新抢：并发兑换时超出总量的那一笔直接失败，不会超发
             if (coupon.TotalQty > 0)
             {
                 var affected = await _db.Coupons
@@ -245,10 +225,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         }
     }
 
-    ///<summary>
-    /// 签发短时二维码令牌：只允许券的持有人本人申请，令牌绑定 customer_coupon.id；
-    /// 不把裸券码放进二维码，截图转发也只能在 3 分钟内尝试，且前台仍会核对持券人。
-    ///</summary>
     public async Task<CouponQrTokenDto> CreateQrTokenAsync(int customerId, int customerCouponId)
     {
         var row = await _db.CustomerCoupons.AsNoTracking()
@@ -274,7 +250,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         };
     }
 
-    ///<summary>解析令牌：返回 customer_coupon.id；不是令牌返回 null；令牌过期/签名错误直接拒绝</summary>
     private int? ReadQrToken(string raw)
     {
         var text = (raw ?? string.Empty).Trim();
@@ -315,12 +290,9 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         return Convert.FromBase64String(text);
     }
 
-    ///<summary>前台扫码查券：按码值或短时令牌定位到具体顾客的那张券，不做任何写操作</summary>
     public async Task<CouponVerifyDto> VerifyByCodeAsync(string rawCode)
     {
         var tokenRowId = ReadQrToken(rawCode);
-        //二维码里带前缀（顾客端 buildCouponQrText），扫码枪/手输两种来源都要能吃：
-        //这里统一剥前缀再按码值查，避免同一张券在两种入口上表现不一致
         var code = NormalizeScannedCode(rawCode);
         if (tokenRowId is null && code.Length == 0) throw new BusinessException("请扫码或输入券码");
 
@@ -337,7 +309,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
 
         var template = row.Coupon ?? throw new BusinessException("券模板已删除，无法核销");
         var now = AppClock.Now;
-        //状态是静态字段，过期判断要在读取时算：券可能已过期但还没被任何读操作刷新过
         var effectiveStatus = row.Status == CustomerCoupon.StatusUnused && row.ExpireTime < now
             ? CustomerCoupon.StatusExpired
             : row.Status;
@@ -364,10 +335,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         };
     }
 
-    ///<summary>
-    /// 前台核销：把券置为已使用。与下单用券共用「条件更新」口径，
-    /// 同一张券被两个前台同时扫到时只有一次会成功。
-    ///</summary>
     public async Task<CouponVerifyDto> ConsumeByCodeAsync(string rawCode)
     {
         var info = await VerifyByCodeAsync(rawCode);
@@ -387,7 +354,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         return await VerifyByCodeAsync(rawCode);
     }
 
-    ///<summary>码值生成：CP + 16 位随机十六进制，批量生成后一次性查重，冲突再补</summary>
     private async Task<List<string>> GenerateUniqueCodesAsync(int count)
     {
         var result = new List<string>(count);
@@ -405,7 +371,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         return result;
     }
 
-    ///<summary>给该顾客名下缺少码值的券补码（历史数据兼容）</summary>
     private async Task EnsureCodesAsync(int customerId)
     {
         var missing = await _db.CustomerCoupons
@@ -419,7 +384,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         await _db.SaveChangesAsync();
     }
 
-    ///<summary>券码规范化：去掉二维码前缀，统一大写；与前端 normalize 保持同一口径</summary>
     private static string NormalizeScannedCode(string? raw)
     {
         var t = (raw ?? string.Empty).Trim();
@@ -428,14 +392,12 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         return t.ToUpperInvariant();
     }
 
-    ///<summary>身份证脱敏：前台只能看后 4 位，避免核销页面泄露完整证件号</summary>
     private static string? MaskIdCard(string? idCard)
     {
         if (string.IsNullOrWhiteSpace(idCard) || idCard.Length < 8) return null;
         return idCard[..4] + new string('*', idCard.Length - 8) + idCard[^4..];
     }
 
-    ///<summary>下单前校验：券归属、状态、有效期、门槛，返回可抵扣金额（不超过租金）</summary>
     public async Task<(int Id, decimal Amount)> ValidateAsync(int customerId, int customerCouponId, decimal rent)
     {
         var row = await _db.CustomerCoupons.AsNoTracking()
@@ -450,7 +412,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         return (row.Id, Math.Min(template.Amount, rent));
     }
 
-    ///<summary>核销：条件更新保证同一张券只会被一个订单用掉，返回 0 行说明已被并发使用</summary>
     public async Task ConsumeAsync(int customerCouponId, int orderId)
     {
         var now = AppClock.Now;
@@ -463,7 +424,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
         if (affected == 0) throw new BusinessException("该优惠券刚刚被使用，请重新选择");
     }
 
-    ///<summary>订单取消/超时回收：把本单用掉的券退回未使用（已过期的券不再恢复可用）</summary>
     public Task<int> ReleaseByOrderAsync(int orderId) =>
         _db.CustomerCoupons
             .Where(c => c.OrderId == orderId && c.Status == CustomerCoupon.StatusUsed)
@@ -472,7 +432,6 @@ public class CouponService(AppDbContext db, ILogger<CouponService> logger, IConf
                 .SetProperty(c => c.OrderId, (int?)null)
                 .SetProperty(c => c.UseTime, (DateTime?)null));
 
-    ///<summary>批量兜底：把挂在「已取消」订单上的券统一退回（超时回收走存储过程，拿不到具体订单号）</summary>
     public Task<int> ReleaseOrphanedAsync() =>
         _db.CustomerCoupons
             .Where(c => c.Status == CustomerCoupon.StatusUsed && c.OrderId != null

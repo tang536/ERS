@@ -9,19 +9,6 @@ import type { AgreementDoc } from '@/utils/agreements'
 import FloatingInput from './FloatingInput'
 import PasswordStrength from './PasswordStrength'
 
-/**
- * 顾客注册面板（首页舞台的第三个卡面）。
- *
- * 注册不再是一个独立页面，而是顾客登录卡面里「立即注册」推开的一张卡：
- * 三张卡片（顾客登录 / 员工登录 / 顾客注册）尺寸完全一致，来回切换时页面不会起伏。
- *
- * 依据「个人信息最小必要」原则：注册阶段只采集用户名与密码；
- * 身份证号、手机号在后续租车下单环节由前台或顾客本人补录。
- *
- * @param onBackToLogin 回到顾客登录卡面
- * @param onRegistered  注册成功回调，带上刚注册的用户名，用于回填登录卡面
- * @param autoFocus     是否自动聚焦用户名框
- */
 export default function RegisterPanel({
   onBackToLogin,
   onRegistered,
@@ -37,7 +24,6 @@ export default function RegisterPanel({
     loginAccount: '',
     password: '',
     confirmPwd: '',
-    // 推荐二维码深链 /login?as=customer&ref=CODE 直接填好推荐码，新人不用手抄
     referralCode: typeof window !== 'undefined'
       ? (new URLSearchParams(window.location.search).get('ref') || '').toUpperCase()
       : '',
@@ -46,7 +32,6 @@ export default function RegisterPanel({
   const [agreed, setAgreed] = useState(false)
   const [loading, setLoading] = useState(false)
   const [showPwd, setShowPwd] = useState(false)
-  /** 当前打开的协议：null 表示未打开。注册前必须能读到全文，而不是只给一个死链接。 */
   const [doc, setDoc] = useState<AgreementDoc | null>(null)
 
   const setField = (k: keyof typeof form, v: string) => {
@@ -60,8 +45,6 @@ export default function RegisterPanel({
     if (!acc) e.loginAccount = '请输入用户名'
     else if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{3,20}$/.test(acc)) e.loginAccount = '用户名为 3-20 位字母、数字、下划线或中文'
     if (!form.password) e.password = '请输入密码'
-    // 与后端 Validators.IsStrongPassword 同一条规则（≥8 位且同时含字母与数字），
-    // 前端先拦是为了当场提示，后端校验仍是权威——两端文案共用同一句话，避免口径漂移
     else if (form.password.length < 8 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password))
       e.password = '密码至少 8 位，且需同时包含字母和数字'
     if (!form.confirmPwd) e.confirmPwd = '请再次输入密码'
@@ -194,7 +177,7 @@ export default function RegisterPanel({
         )}
       </div>
 
-      {/* 协议弹窗挂到 body：卡片本身带着 clip-path 动画，留在卡内会被裁剪 */}
+      {}
       {doc && createPortal(<AgreementModal doc={doc} onClose={() => setDoc(null)} />, document.body)}
     </div>
   )

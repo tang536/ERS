@@ -9,19 +9,10 @@ import { PAY_CHANNEL_META, PAY_CHANNELS, DEFAULT_PAY_TYPE, fetchPublicPayChannel
 import { qrSvg } from '../utils/qrcode'
 import { openCashier } from '../utils/payWindow'
 
-/** 轮询间隔与上限：30 次 × 3s ≈ 90s，超时提示用户手动刷新，避免无限轮询 */
 const POLL_INTERVAL = 3000
 const POLL_MAX = 30
-/** 「页面重新可见」补查的节流窗口：切标签页会同时触发 visibilitychange + focus + pageshow */
 const RECHECK_THROTTLE = 1500
 
-/**
- * 线上补缴支付页（逾期 / 损坏费用）。
- *
- * 与订单首付款支付页独立：这是一张门店结算时生成的「线上补缴单」
- * （后端 biz_type='supplement' + 全局唯一 out_trade_no），顾客回顾客端后
- * 在这里用与原首付款一致的真实通道完成缴款。轮询与入账口径与首付款同一套。
- */
 export default function SupplementPayPage() {
   const { payId = '0' } = useParams()
   const pid = parseInt(payId, 10)
@@ -42,7 +33,6 @@ export default function SupplementPayPage() {
   const paidRef = useRef(false)
   const lastCheckRef = useRef(0)
 
-  /** 拉取补缴单状态：status 接口在「待支付」时也会主动查单兜底 */
   const loadStatus = useCallback(async () => {
     lastCheckRef.current = Date.now()
     try {
@@ -65,13 +55,6 @@ export default function SupplementPayPage() {
   useEffect(() => { loadStatus() }, [loadStatus])
   useEffect(() => { fetchPublicPayChannels().then(setChannelStatus) }, [])
 
-  /**
-   * 从支付平台返回时补查一次（与首付款支付页同一口径）。
-   *
-   * 真实支付是 window.location.href 整页跳转，本页组件与轮询随之销毁；顾客付完款
-   * 切回标签页 / 浏览器后退 / 窗口重新聚焦时若不主动问一次，页面会一直停在
-   * 「待支付」，顾客很可能再缴一遍。
-   */
   useEffect(() => {
     const probe = () => {
       if (document.visibilityState !== 'visible' || paidRef.current) return
@@ -105,7 +88,7 @@ export default function SupplementPayPage() {
           window.clearInterval(timerRef.current)
           toast('补缴成功，感谢您的配合', 'success')
         }
-      } catch { /* 单次查询失败不打断轮询 */ }
+      } catch {  }
     }, POLL_INTERVAL)
   }, [pid, toast])
 
@@ -130,7 +113,6 @@ export default function SupplementPayPage() {
         startPolling()
         window.location.href = payUrl
       } else {
-        // 内置模拟收银台：缺 payUrl 直接报错，不能当作「已缴清」蒙混过去
         if (!payUrl) {
           toast('未获取到收银台地址，请稍后重试；若持续失败请联系管理员检查支付配置', 'error')
           return

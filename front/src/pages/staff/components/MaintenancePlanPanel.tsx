@@ -27,10 +27,6 @@ const emptyForm = () => ({
   lastServiceTime: '', lastMileage: '0', currentMileage: '0', remark: '',
 })
 
-/**
- * 预防保养计划：只做“什么时候该保养”的台账，真正工单仍走 MaintenancePanel。
- * 放在维保页签内部，不再单独占一个侧边栏菜单。
- */
 export default function MaintenancePlanPanel() {
   const { toast, confirm } = useUI()
   const [plans, setPlans] = useState<Plan[]>([])

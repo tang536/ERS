@@ -6,14 +6,6 @@ import DateRangeCalendar from '@/components/DateRangeCalendar'
 import { fmtDT, toDatetimeInput } from '@/utils/datetime'
 import type { Order, OrderChange, OrderChangePreview, RentableVehicle } from '@/types'
 
-/**
- * 订单变更弹窗：换车 / 改期。
- *
- * 只对「待支付 / 已支付」订单开放（后端同口径）：
- *   · 待支付：直接改写待付金额，车辆重新锁定；
- *   · 已支付：正差生成补缴单，负差原路退款。
- * 已起租后的换车属于事故处理，走结算与维保流程，不在这里办。
- */
 export default function OrderChangeModal({ order, onClose, onDone }: {
   order: Order
   onClose: () => void
@@ -49,11 +41,6 @@ export default function OrderChangeModal({ order, onClose, onDone }: {
     return () => { alive = false }
   }, [order.orderId])
 
-  /**
-   * 变更前先试算：前台在点「确认」之前就能看到租金怎么变、补还是退。
-   * 后端试算与实际办理同口径（换车取新车现价、改期沿用车下单时的价格快照）。
-   * 输入还在变化时用 300ms 防抖，避免每敲一个字符/每选一次日期就打一次接口。
-   */
   useEffect(() => {
     if (tab === 'vehicle' && !newVehicleId) {
       setPreview(null); setPreviewError(''); setPreviewLoading(false); return
@@ -234,10 +221,6 @@ export default function OrderChangeModal({ order, onClose, onDone }: {
   )
 }
 
-/**
- * 变更试算结果：把「新租金 − 原租金 = 补/退」一条算式摆出来。
- * 只做展示，不参与提交；用户改选车辆或日期后由父组件重新拉取。
- */
 function ChangePreview({ preview, loading, error }: {
   preview: OrderChangePreview | null
   loading: boolean

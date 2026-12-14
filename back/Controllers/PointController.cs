@@ -17,7 +17,6 @@ public class PointController(PointService svc) : ControllerBase
     private bool IsCustomer => User.IsInRole(AuthService.RoleCustomer);
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>积分概要：顾客看自己，工作人员可指定 customerId 查会员积分</summary>
     [HttpGet]
     [Authorize(Policy = Policies.AdminOrReceptionOrCustomer)]
     public async Task<IActionResult> GetPoints(int? customerId, decimal? rent)
@@ -28,7 +27,6 @@ public class PointController(PointService svc) : ControllerBase
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>下单页积分预览：最多可抵多少分、折多少钱</summary>
     [HttpGet("preview")]
     [Authorize(Policy = Policies.CustomerOnly)]
     public async Task<IActionResult> Preview(decimal rent) =>

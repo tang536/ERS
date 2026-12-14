@@ -6,18 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-/// <summary>日志归档结果：FileName 为空表示没有到期记录</summary>
 public sealed record LogArchiveResult(string FileName, int Archived, int Deleted, long SizeBytes);
 
-/// <summary>
-/// 操作日志的归档与清理。
-///
-/// 需求 7.1 要求「数据不可删除、全流程可追溯」，但 system_log 只增不删会无限膨胀：
-/// 列表变慢、备份变大，最后连排障都要翻几十万行。这里采用「先归档、后删除」：
-///   ① 按保留期把到期日志流式写入 JSONL（一行一条，便于 grep/导入）；
-///   ② 归档文件成功落盘后才删除库内行，写文件失败则一行都不删；
-///   ③ 用 log_id 上界把「本次归档的行」和「归档期间新写入的行」分开，不会误删。
-/// </summary>
 public sealed class LogArchiveService(AppDbContext db, IConfiguration config, IHostEnvironment env, ILogger<LogArchiveService> logger)
 {
     private const int DefaultRetentionDays = 365;
@@ -30,12 +20,10 @@ public sealed class LogArchiveService(AppDbContext db, IConfiguration config, IH
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        // 归档文件是给人 grep 的：中文按原文写出，不转成 \uXXXX
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         WriteIndented = false
     };
 
-    /// <summary>归档目录：默认程序目录 App_Data/log-archive，可用 Log:ArchiveDirectory 改到独立磁盘</summary>
     public string ArchiveDirectory
     {
         get
@@ -48,16 +36,13 @@ public sealed class LogArchiveService(AppDbContext db, IConfiguration config, IH
         }
     }
 
-    /// <summary>保留天数：配置非法时回退 365 天</summary>
     public int RetentionDays => ClampRetention(int.TryParse(config["Log:RetentionDays"], out var days) ? days : DefaultRetentionDays);
 
-    /// <summary>归档并删除到期日志；<paramref name="retentionDays"/> 仅供管理员手动触发时覆盖配置</summary>
     public async Task<LogArchiveResult> ArchiveAsync(int? retentionDays = null, CancellationToken ct = default)
     {
         var days = ClampRetention(retentionDays ?? RetentionDays);
         var cutoff = AppClock.Now.AddDays(-days);
 
-        // 先记下本次要归档的最大 log_id：归档期间新写入的日志 id 更大，不会被下面的 DELETE 带走
         var maxId = await _db.SystemLogs.Where(l => l.OperateTime < cutoff).Select(l => (int?)l.LogId).MaxAsync(ct) ?? 0;
         var total = await _db.SystemLogs.CountAsync(l => l.LogId <= maxId && l.OperateTime < cutoff, ct);
         if (total == 0) return new LogArchiveResult("", 0, 0, 0);
@@ -65,7 +50,6 @@ public sealed class LogArchiveService(AppDbContext db, IConfiguration config, IH
         Directory.CreateDirectory(ArchiveDirectory);
         var baseName = $"system-log-{AppClock.Now:yyyyMMdd_HHmmss}";
         var fileName = baseName + ".jsonl";
-        // 同一秒内被手动触发两次时不能覆盖上一份：那份对应的库内行可能已经删掉了
         for (var i = 2; File.Exists(Path.Combine(ArchiveDirectory, fileName)); i++)
             fileName = $"{baseName}-{i}.jsonl";
         var path = Path.Combine(ArchiveDirectory, fileName);
@@ -77,7 +61,6 @@ public sealed class LogArchiveService(AppDbContext db, IConfiguration config, IH
             await using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true))
             await using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
             {
-                // 第一行是元数据，其余每行一条日志：标准 JSONL，便于 grep、按行导入或流式处理
                 var meta = new
                 {
                     type = "meta",
@@ -121,13 +104,12 @@ public sealed class LogArchiveService(AppDbContext db, IConfiguration config, IH
                 await stream.FlushAsync(ct);
             }
 
-            // 临时文件改名后才算归档成功：中途失败不会留下“看起来完整、实际截断”的归档
             File.Move(tmp, path, overwrite: true);
             size = new FileInfo(path).Length;
         }
         catch
         {
-            try { File.Delete(tmp); } catch { /* 清理失败不盖住原始异常 */ }
+            try { File.Delete(tmp); } catch {  }
             throw;
         }
 
@@ -146,14 +128,9 @@ public sealed class LogArchiveService(AppDbContext db, IConfiguration config, IH
         return new LogArchiveResult(fileName, total, deleted, size);
     }
 
-    /// <summary>保留期兜底：太小会把刚发生的审计记录清掉，太大则失去归档意义</summary>
     private static int ClampRetention(int days) => Math.Clamp(days, MinRetentionDays, MaxRetentionDays);
 }
 
-/// <summary>
-/// 每日日志归档：默认 Log:DailyAt（03:10）执行，多实例靠 MySQL 命名锁选主。
-/// 归档必须先落盘再删库，因此这里不做任何「先删后写」的快捷路径。
-/// </summary>
 public class LogRetentionSchedulerService(
     IServiceScopeFactory scopeFactory,
     IConfiguration config,

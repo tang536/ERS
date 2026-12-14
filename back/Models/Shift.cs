@@ -5,10 +5,6 @@ using ERental.Services;
 
 namespace ERental.Models;
 
-///<summary>
-/// 交接班：前台开班时登记备用金，交班时系统按班次区间汇总各渠道收款，
-/// 前台只需点清现金，差额必须写原因——这是门店「日结」的最小闭环。
-///</summary>
 [Table("shift")]
 public class Shift
 {
@@ -33,19 +29,15 @@ public class Shift
     [Column("close_time")]
     public DateTime? CloseTime { get; private set; }
 
-    ///<summary>开班备用金（元）</summary>
     [Column("opening_cash", TypeName = "decimal(10,2)")]
     public decimal OpeningCash { get; private set; }
 
-    ///<summary>本班现金净收入（收款减退款）</summary>
     [Column("cash_collected", TypeName = "decimal(10,2)")]
     public decimal CashCollected { get; private set; }
 
-    ///<summary>交班时实际点清的现金</summary>
     [Column("cash_actual", TypeName = "decimal(10,2)")]
     public decimal CashActual { get; private set; }
 
-    ///<summary>实收 - (备用金 + 现金净收入)，正数长款、负数短款</summary>
     [Column("difference", TypeName = "decimal(10,2)")]
     public decimal Difference { get; private set; }
 
@@ -72,7 +64,6 @@ public class Shift
     [Column("note")]
     public string? Note { get; private set; }
 
-    ///<summary>开班：同一个人同时只能有一个进行中的班次（服务层校验）</summary>
     public static Shift Open(string shiftNo, int? operatorId, string operatorName, decimal openingCash)
     {
         if (string.IsNullOrWhiteSpace(shiftNo)) throw new BusinessException("班次号不能为空");
@@ -88,7 +79,6 @@ public class Shift
         };
     }
 
-    ///<summary>交班：写入系统汇总值、前台实点数与差额说明</summary>
     public void Close(DateTime now, decimal cashCollected, decimal alipay, decimal wechat, decimal bank,
         int orderCount, int settleCount, decimal cashActual, string? note)
     {

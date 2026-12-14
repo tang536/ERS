@@ -6,10 +6,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-///<summary>
-/// 交接班：开班登记备用金，交班时按班次时间区间汇总各渠道收款并核对现金。
-/// 单店场景下不区分「谁收的款」，按时间区间统计即可；差额必须写原因，属资金安全的关键控制点。
-///</summary>
 public class ShiftService(AppDbContext db)
 {
     private readonly AppDbContext _db = db;
@@ -66,7 +62,6 @@ public class ShiftService(AppDbContext db)
         return [.. rows.Select(s => ToDto(s, null, false))];
     }
 
-    ///<summary>按支付时间区间汇总：现金按净额（收款 - 退款）统计，其他渠道只做展示</summary>
     private async Task<Summary> SummarizeAsync(DateTime from, DateTime to)
     {
         var pays = await _db.PaymentRecords.AsNoTracking()

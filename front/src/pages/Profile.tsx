@@ -22,16 +22,12 @@ export default function Profile() {
   const [form, setForm] = useState({ fullName: '', idCard: '', contactPhone: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
-  /** 积分概要：个人资料卡展示余额，明细跳会员中心 */
   const [points, setPoints] = useState<PointSummary | null>(null)
   const [referral, setReferral] = useState<ReferralStats | null>(null)
   const [credit, setCredit] = useState<CustomerCredit | null>(null)
   const [ticketOpen, setTicketOpen] = useState(false)
-  /** 顾客消息中心未读数：个人中心的「消息通知」按钮上直接显示 */
   const [unread, setUnread] = useState(0)
-  /** 推荐码二维码（新人扫码后直达注册页并自动填码） */
   const [refQr, setRefQr] = useState<string | null>(null)
-  /** 邀请与奖励明细弹窗 */
   const [refDetailOpen, setRefDetailOpen] = useState(false)
 
   const load = () => {
@@ -66,7 +62,6 @@ export default function Profile() {
       .catch(() => setUnread(0))
   }, [])
 
-  // 客服回复消息里的链接带 ticket=1：直接打开工单弹窗，顾客不用再找「联系客服」
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('ticket') === '1') setTicketOpen(true)
   }, [])
@@ -93,7 +88,6 @@ export default function Profile() {
       })
       toast('资料已保存，到店租车时可直接开单', 'success')
       setEditing(false)
-      // 同步更新本地登录态，避免每次刷新重新提示完善资料
       if (user) login({ ...user, profileCompleted: true })
       load()
     } catch (e: any) {
@@ -103,7 +97,6 @@ export default function Profile() {
     }
   }
 
-  /** 用户自主注销：二次确认 → 输入登录密码 → 后端销户（未完结订单会被拦截） */
   const handleDeactivate = async () => {
     const ok = await confirm({
       title: '注销账号',
@@ -127,29 +120,21 @@ export default function Profile() {
     try {
       await authApi.deactivate(pwd.trim())
       toast('账号已注销，正在退出…', 'success')
-      // 注销成功后后端已强制清掉会话，本地登出也必须走统一入口
       window.setTimeout(() => { logoutEverywhere(); navigate('/login', { replace: true }) }, 700)
     } catch (e: any) {
       toast(e?.message || '注销失败', 'error')
     }
   }
 
-  // ----- 修改密码（账号安全卡内联表单） -----
-  // 复杂度规则与注册页一致（≥8 位且同时含字母和数字），前端先拦一道，最终以后端为准
   const [pwdOpen, setPwdOpen] = useState(false)
   const [pwdForm, setPwdForm] = useState({ oldPassword: '', newPassword: '', confirmPassword: '' })
   const [pwdErrors, setPwdErrors] = useState<Record<string, string>>({})
   const [pwdSaving, setPwdSaving] = useState(false)
-  /** 三个密码框各自的「小眼睛」：分别记，避免点一个把另外两个也点亮 */
   const [pwdShow, setPwdShow] = useState({ oldPassword: false, newPassword: false, confirmPassword: false })
-  /** 身份证号的明文/遮字开关：顾客改自己的证件号时默认可见（自己核对方便），点眼睛转成圆点 */
   const [idShow, setIdShow] = useState(true)
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
-  /** 上传接口返回的最新地址；用于立即刷新，之后以数据库 avatar_url 为准 */
   const [avatarSrc, setAvatarSrc] = useState<string | null>(null)
-  /** 头像大图预览的地址；null 表示没有打开 */
   const [avatarZoom, setAvatarZoom] = useState<string | null>(null)
-  /** 真实头像是否已加载：决定是否显示「点击查看原图」提示 */
   const [avatarReady, setAvatarReady] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -170,8 +155,6 @@ export default function Profile() {
     setPwdSaving(true)
     try {
       await authApi.changePassword(pwdForm.oldPassword, pwdForm.newPassword)
-      // 改密后后端会强制下线全部会话（凭据已变，旧 token 不应继续可用）。
-      // 这里主动退出并说明原因，好过让用户撞上「下一次点页面突然被踢回登录页」。
       toast('密码已修改，请用新密码重新登录', 'success')
       setPwdOpen(false)
       setPwdForm({ oldPassword: '', newPassword: '', confirmPassword: '' })
@@ -242,10 +225,8 @@ export default function Profile() {
         </div>
       </div>
 
-      {/* ===== 我的服务：订单 / 会员 / 优惠券 =====
-          这三项原来是顶部导航与底部标签栏的一级入口，占掉顾客端一半的导航格，
-          但日常使用频率全部低于「租车」本身。收成个人中心里的一排小按钮后，
-          导航只留租车与个人中心，功能一个不少，入口更集中。 */}
+      {
+}
       <div className="profile-services">
         <button className="profile-service-btn" onClick={() => navigate('/my-orders')} title="我的订单">
           <span className="profile-service-icon"><Icon name="my-orders" size={22} /></span>
@@ -376,7 +357,7 @@ export default function Profile() {
         </div>
       </div>
 
-      {/* 编辑资料弹窗 */}
+      {}
       {editing && (
         <div className="modal-overlay" onClick={() => setEditing(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -397,7 +378,7 @@ export default function Profile() {
               </div>
               <div className="form-group">
                 <label>身份证号 <span className="req">*</span></label>
-                {/* 身份证号带「小眼睛」：默认可见便于核对，点一下转成圆点遮字（店员在旁时不泄露） */}
+                {}
                 <div className={`input-affix ${errors.idCard ? 'has-error' : ''}`}>
                   <input
                     value={form.idCard}
@@ -438,7 +419,7 @@ export default function Profile() {
         </div>
       )}
 
-      {/* 修改密码弹窗 */}
+      {}
       {pwdOpen && (
         <div className="modal-overlay" onClick={() => setPwdOpen(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>

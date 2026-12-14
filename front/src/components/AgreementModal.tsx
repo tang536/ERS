@@ -1,7 +1,6 @@
 import Icon from './Icon'
 import type { AgreementDoc } from '../utils/agreements'
 
-/** 协议全文弹窗：注册页点击《用户服务协议》《个人信息保护说明》时打开 */
 export default function AgreementModal({
   doc,
   onClose,

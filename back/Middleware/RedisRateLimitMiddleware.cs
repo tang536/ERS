@@ -2,16 +2,10 @@ using System.Text.Json;
 using ERental.Data;
 using ERental.Services;
 
+// Redis 按分钟计数的接口限流：登录与支付状态查询单独定额，超限返回 429；
+// Redis 不可用时由内置的本地限流兜底，不阻断主流程。
 namespace ERental.Middleware;
 
-/// <summary>
-/// 认证与支付状态查询的跨实例固定窗口限流。
-///
-/// ASP.NET Core 内置 RateLimiter 是进程内计数器；多实例部署时，同一个 IP 可以在每台
-/// 实例上各试 10 次。这里在使用内置限流器之前先做一次 Redis 计数：Redis 可用时由它
-/// 提供全局上限，Redis 不可用时计数返回 null，继续走内置的本地策略兜底。
-/// 只对最容易被打的两类路径计数，避免给每个业务请求增加一次 Redis 往返。
-/// </summary>
 public sealed class RedisRateLimitMiddleware(
     RequestDelegate next,
     RedisState redis,
@@ -61,7 +55,6 @@ public sealed class RedisRateLimitMiddleware(
         if (path.StartsWithSegments("/api/auth", StringComparison.OrdinalIgnoreCase))
             return new RatePolicy("auth", AuthLimit);
 
-        // 匿名支付状态查询：/api/payment/{orderNo}/status
         if (path.StartsWithSegments("/api/payment", StringComparison.OrdinalIgnoreCase)
             && path.Value?.EndsWith("/status", StringComparison.OrdinalIgnoreCase) == true)
             return new RatePolicy("pay-status", PayStatusLimit);

@@ -2,29 +2,18 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-///<summary>业务校验失败（用户输入不合法、状态不允许、余额不足等预期内的拒绝）</summary>
 public sealed class BusinessException(string message) : Exception(message);
 
-///<summary>把任意异常翻译成可以直接展示给用户的中文文案</summary>
 internal static class ErrorText
 {
-    ///<summary>未预期异常的兜底文案</summary>
     public const string Generic = "服务内部错误，请稍后重试";
 
-    ///<summary>基础设施故障（连不上数据库/连接池耗尽/网络超时）的文案：不要归咎于用户输入</summary>
     public const string Unavailable = "服务暂时不可用，请稍后重试";
 
-    ///<summary>并发写冲突的固定文案</summary>
     public const string Conflict = "这条数据刚才已被其他人修改，请刷新后重试";
 
-    ///<summary>这是不是「我们自己的业务校验失败」</summary>
     public static bool IsBusiness(Exception ex) => ex is BusinessException;
 
-    ///<summary>
-    /// 是不是基础设施故障（连不上库、连接被断、连接池耗尽、网络超时）。
-    /// 这类异常与用户填了什么无关，控制器不应把它翻译成 400「请检查输入」，
-    /// 必须交给全局中间件按 5xx 处理并记 Error 日志。
-    /// </summary>
     public static bool IsInfrastructure(Exception ex)
     {
         for (var e = ex; e != null; e = e.InnerException)
@@ -38,12 +27,10 @@ internal static class ErrorText
         return false;
     }
 
-    ///<summary>这个异常是否该由 Controller 自己翻译成 4xx 返回</summary>
     public static bool IsHandled(Exception ex)
     {
         if (IsBusiness(ex)) return true;
 
-        //基础设施故障一律不接：让请求落到全局中间件，按 500 记日志，而不是伪装成用户输入错误
         if (IsInfrastructure(ex)) return false;
 
         if (ex is ConcurrentOperationException) return true;
@@ -55,30 +42,23 @@ internal static class ErrorText
         return DescribeDatabase(ex) is not null;
     }
 
-    ///<summary>翻译成可下发文案</summary>
     public static string Safe(Exception ex, string? fallback = null)
     {
-        //① 并发冲突：本项目自己抛的，文案已经是中文
         if (ex is ConcurrentOperationException) return ex.Message;
 
-        //② EF 的乐观并发冲突（[ConcurrencyCheck]）：说明这条记录在「我读」与「我写」之间被另一个事务改过
         for (var e = ex; e != null; e = e.InnerException)
         {
             if (e is DbUpdateConcurrencyException) return Conflict;
             if (DbConcurrency.IsLockWaitTimeout(e)) return "该单据正在被其他同事处理，请稍后刷新后重试";
         }
 
-        //③ 业务校验失败：文案是我们自己写的
         if (IsBusiness(ex)) return ex.Message;
 
-        //④ 基础设施故障：与用户输入无关，统一提示稍后重试（不能回「请检查填写内容」）
         if (IsInfrastructure(ex)) return fallback ?? Unavailable;
 
-        //⑤ 数据库异常：分类翻译，不透原文
         return DescribeDatabase(ex) ?? fallback ?? Generic;
     }
 
-    ///<summary>判定基础设施故障的报错特征：连接失败、连接被断、连接池耗尽、DNS/SSL 失败</summary>
     private static readonly string[] InfrastructureMarkers =
     [
         "Unable to connect to any of the specified MySQL hosts",
@@ -102,20 +82,16 @@ internal static class ErrorText
         "network is unreachable",
     ];
 
-    ///<summary>按报错特征判断是不是基础设施故障</summary>
     private static bool IsInfrastructureMessage(string detail)
     {
-        //锁等待超时属于并发争用（应提示「稍后刷新重试」但不是 5xx），先排除
         if (detail.Contains("Lock wait timeout", StringComparison.OrdinalIgnoreCase)) return false;
         return InfrastructureMarkers.Any(m => detail.Contains(m, StringComparison.OrdinalIgnoreCase));
     }
 
-    ///<summary>沿 InnerException 链识别数据库异常并翻译成中文</summary>
     public static string? DescribeDatabase(Exception ex)
     {
         for (var e = ex; e != null; e = e.InnerException)
         {
-            //「认异常类型」与「按报错关键字翻译」是两件事：链上遍历只管找目标类型
             if (!IsDatabaseException(e)) continue;
 
             var detail = e.InnerException?.Message ?? e.Message;
@@ -124,17 +100,14 @@ internal static class ErrorText
         return null;
     }
 
-    ///<summary>是不是需要翻译的数据库异常</summary>
     private static bool IsDatabaseException(Exception e)
     {
         var typeName = e.GetType().Name;
         return typeName is "MySqlException" or "DbUpdateException";
     }
 
-    ///<summary>按库里的报错关键字给出人话文案</summary>
     private static string MatchMySqlError(string detail)
     {
-        //存储过程统一用 SIGNAL SQLSTATE '45000' + 'ERENTAL:' 前缀抛业务错误，去掉前缀直接展示
         const string prefix = "ERENTAL:";
         var at = detail.IndexOf(prefix, StringComparison.Ordinal);
         if (at >= 0)

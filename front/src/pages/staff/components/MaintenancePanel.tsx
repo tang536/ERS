@@ -15,10 +15,8 @@ const statusMap: Record<string, string> = {
   '处理中': 'status-primary',
   '已完成': 'status-success',
 }
-/** 故障类型下拉的兜底值：正常情况下从「数据字典 → 故障类型」动态读取（需求 4.2.1） */
 const DEFAULT_FAULT_TYPES = ['电池故障', '电机故障', '刹车故障', '轮胎故障', '控制器故障', '线路故障', '外观损坏', '其他']
 
-/** 工单/报废记录统一取车辆号：兼容后端 DTO 字段与实体导航属性两种返回结构 */
 const vehicleLabel = (row: any) => {
   const no = row?.vehicleNo || row?.vehicle?.vehicleNo
   const brand = row?.brand || row?.vehicle?.brand
@@ -26,20 +24,11 @@ const vehicleLabel = (row: any) => {
   return brand ? `${no}（${brand}）` : no
 }
 
-/** 工单的现场照片字段是逗号分隔的相对路径，统一拆成数组给前端用 */
 const imageList = (raw?: string | null): string[] =>
   (raw || '').split(',').map(s => s.trim()).filter(Boolean)
 
-/** 单张照片上限 3 张：够锁定现场，也避免一次上传过多拖慢上报 */
 const MAX_IMAGES = 3
 
-/**
- * 维保管理面板。
- *
- * 原为独立页 /maintenance，现并入「车辆管理」页作为第三个页签
- * （与结构图「车辆管理模块 → 维保与报废管理」对齐）。
- * 自身不包 .card 外壳 —— 外层的「车辆管理」卡片已提供标题与上下文。
- */
 export default function MaintenancePanel() {
   const { toast, confirm, prompt } = useUI()
   const { hasRole } = useAuth()
@@ -51,26 +40,21 @@ export default function MaintenancePanel() {
   const [loading, setLoading] = useState(true)
 
   const [showWork, setShowWork] = useState(false)
-  // faultImage：逗号分隔的照片路径；上传完成即锁定到工单，创建后不可修改
   const [workForm, setWorkForm] = useState({ vehicleId: 0, faultType: DEFAULT_FAULT_TYPES[0], faultDescription: '', faultImage: '' })
   const [faultTypes, setFaultTypes] = useState<string[]>(DEFAULT_FAULT_TYPES)
   const [exporting, setExporting] = useState(false)
   const [workErrors, setWorkErrors] = useState<Record<string, string>>({})
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
-  // 查看现场照片（列表缩略图 / 记录行点击）
   const [viewImages, setViewImages] = useState<{ vehicle: string; urls: string[] } | null>(null)
 
   const [showScrap, setShowScrap] = useState(false)
   const [scrapForm, setScrapForm] = useState({ vehicleId: 0, reason: '' })
   const [scrapErrors, setScrapErrors] = useState<Record<string, string>>({})
 
-  /** 新增工单：扫码选车弹窗（扫描车上二维码直接填入故障车辆，省去在下拉里翻找） */
   const [showLookup, setShowLookup] = useState(false)
-  /** 报废：扫码选车弹窗 */
   const [showScrapLookup, setShowScrapLookup] = useState(false)
 
-  /** 编辑工单弹窗状态（前台 / 管理员均可修改工单内容） */
   const [showEdit, setShowEdit] = useState(false)
   const [editForm, setEditForm] = useState<{ workOrderId: number; faultType: string; faultDescription: string; faultImage: string }>({
     workOrderId: 0, faultType: DEFAULT_FAULT_TYPES[0], faultDescription: '', faultImage: '',
@@ -82,7 +66,6 @@ export default function MaintenancePanel() {
   const load = async () => {
     setLoading(true)
     try {
-      // 报废记录属用况4（管理员），前台不请求该接口（后端同样只授权管理员）
       const [m, s, v]: any[] = await Promise.all([
         maintenanceApi.list(),
         isAdmin ? maintenanceApi.scraps() : Promise.resolve({ data: [] }),
@@ -99,14 +82,12 @@ export default function MaintenancePanel() {
   }
   useEffect(() => { load() }, [])
 
-  // 监听标题行「新增工单」按钮事件
   useEffect(() => {
     const handler = () => { setWorkErrors({}); setShowWork(true) }
     window.addEventListener('maintenance-add-work', handler)
     return () => window.removeEventListener('maintenance-add-work', handler)
   }, [])
 
-  // 故障类型从「数据字典 → 故障类型」读取；读取失败时退回内置列表，不影响上报
   useEffect(() => {
     (async () => {
       try {
@@ -115,18 +96,12 @@ export default function MaintenancePanel() {
         const values = (g?.items || []).map((i: any) => i.value).filter(Boolean)
         if (values.length > 0) setFaultTypes(values)
       } catch {
-        /* 字典读不到就继续用内置列表 */
       }
     })()
   }, [])
 
-  // 表头级联筛选：故障类型列（选项同数据字典 dict.fault_type，与上报表单共用一套来源）
   const [faultFilter, setFaultFilter] = useState('')
 
-  /**
-   * 上传故障现场照片：先调 /maintenance/upload 拿到落盘路径，再把路径随工单一起提交。
-   * 抽成通用函数，新建工单与编辑工单共用同一套上传逻辑（各自带自己的 loading 态与 file ref）。
-   */
   const uploadInto = async (
     files: FileList | null,
     current: string,
@@ -153,7 +128,6 @@ export default function MaintenancePanel() {
           toast(`「${f.name}」超过 5MB，已跳过`, 'warning')
           continue
         }
-        // 现场照片同样先压缩：手机直出 3–8MB，压到长边 1280 足够看清故障位置
         const compressed = await compressImage(f)
         const res: any = await maintenanceApi.upload(compressed)
         if (res?.data?.url) added.push(res.data.url)
@@ -166,7 +140,7 @@ export default function MaintenancePanel() {
       toast(e?.message || '照片上传失败', 'error')
     } finally {
       setFlag(false)
-      if (ref.current) ref.current.value = ''   // 允许重复选择同一文件
+      if (ref.current) ref.current.value = ''
     }
   }
 
@@ -240,7 +214,6 @@ export default function MaintenancePanel() {
     } catch (err: any) { toast(err?.message || '操作失败', 'error') }
   }
 
-  /** 新增工单扫码选车：扫车上的二维码直接定位故障车辆；已报废车辆不可送修 */
   const handleWorkPick = (detail: any) => {
     setShowLookup(false)
     if (detail?.vehicleStatus === '报废') {
@@ -252,7 +225,6 @@ export default function MaintenancePanel() {
     toast(`已选定 ${detail.vehicleNo}（系统状态：${detail.vehicleStatus}）`, 'info')
   }
 
-  /** 报废扫码选车：仅可选「空闲 / 维保」车辆（在租须先结算、报废不可重复报废） */
   const handleScrapPick = (detail: any) => {
     setShowScrapLookup(false)
     if (detail?.vehicleStatus === '在租') {
@@ -278,7 +250,6 @@ export default function MaintenancePanel() {
     setShowEdit(true)
   }
 
-  /** 保存工单编辑：仅改故障类型 / 描述 / 现场照片 */
   const handleEditSave = async () => {
     const e: Record<string, string> = {}
     if (!editForm.faultDescription.trim()) e.faultDescription = '请简述故障现象'
@@ -296,7 +267,6 @@ export default function MaintenancePanel() {
     } catch (err: any) { toast(err?.message || '保存失败', 'error') }
   }
 
-  /** 撤回工单：撤销该工单并释放车辆（若同车无其它在修工单） */
   const handleWithdraw = async (m: any) => {
     const ok = await confirm({
       title: '撤回维保工单',
@@ -315,7 +285,6 @@ export default function MaintenancePanel() {
 
   const pending = list.filter(m => m.status !== '已完成').length
 
-  /** 维保记录导出（需求 4.2.6）：仅管理员（用况4 车辆全生命周期管理） */
   const handleExport = async () => {
     setExporting(true)
     try {
@@ -328,14 +297,14 @@ export default function MaintenancePanel() {
 
   return (
     <>
-      {/* 左侧 = 页签切换；右侧 = 动作按钮组（toolbar 是 space-between，
-          三个直接子项会让导出按钮悬在中间，所以动作必须包进 .toolbar-actions） */}
+      {
+}
       <div className="toolbar">
         <div className="tab-switch">
           <button className={`tab-btn ${tab === 'work' ? 'active' : ''}`} onClick={() => setTab('work')}>
             维保工单<span className="tab-count">{list.length}</span>
           </button>
-          {/* 报废记录属「用况4 车辆全生命周期管理」，仅管理员可见该页签 */}
+          {}
           {isAdmin && (
             <button className={`tab-btn ${tab === 'scrap' ? 'active' : ''}`} onClick={() => setTab('scrap')}>
               报废记录<span className="tab-count">{scraps.length}</span>
@@ -343,7 +312,7 @@ export default function MaintenancePanel() {
           )}
           {pending > 0 && tab === 'work' && <span className="status-tag status-warning">{pending} 个工单待处理</span>}
         </div>
-        {/* 报废入口：管理员才可对车辆做报废处置；此前报废仅藏在弹窗里、缺显式入口，这里补上 */}
+        {}
         {isAdmin && (
           <div className="toolbar-actions">
             <button className="btn-sm btn-sm-danger btn-icon-sm" onClick={() => setShowScrap(true)}>
@@ -435,7 +404,7 @@ export default function MaintenancePanel() {
         </div>
       )}
 
-      {/* 新增工单 */}
+      {}
       {showWork && (
         <div className="modal-overlay" onClick={() => setShowWork(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -484,7 +453,7 @@ export default function MaintenancePanel() {
                 {workErrors.faultDescription && <div className="field-error">{workErrors.faultDescription}</div>}
               </div>
 
-              {/* 现场照片：用于锁定维保位置与故障现场状态 */}
+              {}
               <div className="form-group">
                 <label>故障现场照片（{imageList(workForm.faultImage).length}/{MAX_IMAGES}）</label>
                 <div className="upload-row">
@@ -532,7 +501,7 @@ export default function MaintenancePanel() {
         </div>
       )}
 
-      {/* 新增工单：扫码选车（扫描车上二维码直接填入故障车辆） */}
+      {}
       {showLookup && (
         <VehicleQrLookup
           onClose={() => setShowLookup(false)}
@@ -541,7 +510,7 @@ export default function MaintenancePanel() {
         />
       )}
 
-      {/* 报废：扫码选车 */}
+      {}
       {showScrapLookup && (
         <VehicleQrLookup
           onClose={() => setShowScrapLookup(false)}
@@ -550,7 +519,7 @@ export default function MaintenancePanel() {
         />
       )}
 
-      {/* 查看已锁定的现场照片 */}
+      {}
       {viewImages && (
         <div className="modal-overlay" onClick={() => setViewImages(null)}>
           <div className="modal img-viewer" onClick={e => e.stopPropagation()}>
@@ -572,7 +541,7 @@ export default function MaintenancePanel() {
         </div>
       )}
 
-      {/* 车辆报废 */}
+      {}
       {showScrap && (
         <div className="modal-overlay" onClick={() => setShowScrap(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -624,7 +593,7 @@ export default function MaintenancePanel() {
         </div>
       )}
 
-      {/* 编辑维保工单：前台 / 管理员均可修改故障内容（已完成工单不可编辑） */}
+      {}
       {showEdit && (
         <div className="modal-overlay" onClick={() => setShowEdit(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>

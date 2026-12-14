@@ -11,45 +11,26 @@ import { newRequestId } from '@/utils/requestId'
 
 const PAY_TYPES = ['微信', '支付宝', '现金', '银行卡']
 
-/** 租期默认值：起租时间取当前时刻，结束时间默认在一天后，用户可自行修改 */
 const DEFAULT_LEASE = () => ({ leaseStart: nowDatetimeInput(), leaseEnd: afterDaysDatetimeInput(1) })
 
-/** 客户来源：existing = 系统已有档案；new = 线下临时客户（系统查不到时自动建档） */
 type CustomerMode = 'existing' | 'new'
 
-/**
- * 线下创建租赁订单面板。
- *
- * 原为独立页 /orders/create，现并入「租赁订单」页作为第二个页签
- * （与结构图「租赁订单管理模块 → 订单创建与续租」对齐）。
- * 自身不包 .card 外壳 —— 外层的「租赁订单」卡片已提供标题与上下文。
- */
 export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
   const { toast, confirm } = useUI()
-  /** 柜台开单幂等键：同一笔提交复用；表单要素变化时刷新，成功开单后再换新 */
   const requestIdRef = useRef(newRequestId())
   const [customers, setCustomers] = useState<any[]>([])
   const [vehicles, setVehicles] = useState<any[]>([])
   const [mode, setMode] = useState<CustomerMode>('existing')
   const [form, setForm] = useState({ customerId: 0, vehicleId: 0, ...DEFAULT_LEASE(), payType: '微信' })
-  // 租车环节补录的客户资料（针对系统已有但资料未完善的客户）
   const [profile, setProfile] = useState({ fullName: '', idCard: '', contactPhone: '' })
-  // 线下新客户资料（系统里不存在 → 后端自动建档）
   const [newCustomer, setNewCustomer] = useState({ name: '', idCard: '', phone: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
-  // 两处身份证输入各自的小眼睛：新客户建档 / 老客户资料补录，默认遮字
   const [newIdShow, setNewIdShow] = useState(false)
   const [profileIdShow, setProfileIdShow] = useState(false)
   const [loading, setLoading] = useState(false)
   const [receipt, setReceipt] = useState<string | null>(null)
-  /** 扫码选车弹窗（前台用扫码枪扫车身二维码直接选中车辆） */
   const [showScan, setShowScan] = useState(false)
 
-  /**
-   * 柜台权益：该顾客的券、积分与门店增值服务。
-   * 之前线下开单只算租金与押金，顾客拿着券来柜台却用不上，只能让顾客线上下单，
-   * 前台反而多一道「教顾客用手机」的活。这里把三样都补齐，金额与服务端同口径复核。
-   */
   const [coupons, setCoupons] = useState<MyCoupon[]>([])
   const [addons, setAddons] = useState<AddonItem[]>([])
   const [points, setPoints] = useState<PointSummary | null>(null)
@@ -67,7 +48,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
   }
   useEffect(loadBase, [])
 
-  // 增值服务与客户无关，进页面就拉一次
   useEffect(() => {
     addonApi.list(true).then((r: any) => setAddons(r.data || [])).catch(() => setAddons([]))
   }, [])
@@ -79,7 +59,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
 
   const needProfile = mode === 'existing' && !!selectedCustomer && !selectedCustomer.profileCompleted
 
-  // 切换客户时，把已有资料带入补录表单
   useEffect(() => {
     if (!selectedCustomer) return
     setProfile({
@@ -96,10 +75,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
     if (m === 'new') setForm({ ...form, customerId: 0 })
   }
 
-  // 费用试算：**走服务端** /api/order/staff-estimate，与下单（PlaceOrder）共用同一套口径——
-  // 此前这里硬编码 days×30×discount、deposit=500，恰好与默认配置相同才没暴露，
-  // 一旦管理员改了租金/押金或在车辆上单独定价，试算与实际入账就会对不上。
-  // 服务器没响应（接口异常/网络断开）时保留上次结果并给出提示，不阻塞开单本身。
   const [preview, setPreview] = useState<{
     hours: number; hourlyRent: number; deposit: number; depositBase: number; discount: number;
     rent: number; total: number; creditNote?: string | null; maxLeaseDays?: number | null; stale?: boolean
@@ -109,7 +84,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
     if (!form.vehicleId || !form.leaseStart || !form.leaseEnd) { setPreview(null); return }
     if (mode === 'existing' && !form.customerId) { setPreview(null); return }
     if (new Date(form.leaseEnd) <= new Date(form.leaseStart)) { setPreview(null); return }
-    // mode=new 尚未建档，customerId 传 0：服务端按不打折预估
     const custId = mode === 'existing' ? form.customerId : 0
     let alive = true
     orderApi.staffEstimate(custId, form.leaseStart, form.leaseEnd, form.vehicleId)
@@ -127,11 +101,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
     return () => { alive = false }
   }, [form.vehicleId, form.leaseStart, form.leaseEnd, form.customerId, mode])
 
-  /**
-   * 权益随客户与租金变化刷新：
-   *   · 券/积分只对「已有客户」有意义（线下新客户还没建档，服务端无从按人核销）；
-   *   · 积分上限依赖本单租金（最多抵租金 10%），所以试算金额变化时要重拉。
-   */
   useEffect(() => {
     if (mode !== 'existing' || !form.customerId) {
       setCoupons([])
@@ -150,10 +119,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
     return () => { alive = false }
   }, [mode, form.customerId, preview?.rent])
 
-  /**
-   * 权益金额预览：与服务端同口径（券/积分只抵租金，积分最多抵租金 10%，
-   * 增值服务按天或一次性计入），最终以开单接口核算为准。
-   */
   const usableCoupons = useMemo(
     () => coupons.filter(c => c.status === '未使用' && new Date(c.expireTime).getTime() > Date.now()),
     [coupons]
@@ -167,7 +132,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
   const maxPoints = points ? Math.min(points.balance, Math.floor(rentAfterCoupon * 0.1 * 100)) : 0
   const pointsUsed = usePoints ? maxPoints : 0
 
-  // 客户/车辆/租期/权益任一变化 → 换新幂等键；同一笔提交的多次重试仍复用旧键。
   useEffect(() => {
     requestIdRef.current = newRequestId()
   }, [mode, form, profile, newCustomer, couponId, usePoints, addonIds])
@@ -179,23 +143,17 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
     ? Math.round((rentAfterCoupon - pointsUsed / 100 + addonFee + preview.deposit) * 100) / 100
     : 0
 
-  /** 起租时间早于当前（**「早于」不含等于**，选到当前这一分钟即合法）时**自动改成当前时间**，
-   * 并当场说明这次调整——柜台代客开单时前台要能向顾客解释「为什么时间变了」。
-   */
   const validate = () => {
     const e: Record<string, string> = {}
     if (mode === 'existing' && !form.customerId) e.customer = '请选择客户'
     if (!form.vehicleId) e.vehicle = '请选择租赁车辆'
     if (!form.leaseStart) e.leaseStart = '请选择起租时间'
     if (!form.leaseEnd) e.leaseEnd = '请选择到期时间'
-    // 「起租早于当前」不在这里拦：日历选完后已自动回落到当前时刻，
-    // 提交前还有一次兜底（页面久开导致选好的时间过期），见 handleSubmit。
     if (form.leaseStart && form.leaseEnd && new Date(form.leaseEnd) < new Date(form.leaseStart)) {
       e.leaseEnd = '到期时间不能早于起租时间'
     }
 
     if (mode === 'new') {
-      // 线下新客户：身份证号 + 姓名必填（实名登记），手机号也需采集以便还车联系
       if (!newCustomer.name.trim()) e.newName = '请填写客户姓名'
       if (!newCustomer.idCard.trim()) e.newIdCard = '按门店规范，租车必须登记身份证号'
       else if (!/^\d{17}[\dXx]$/.test(newCustomer.idCard.trim())) e.newIdCard = '身份证号需为 18 位'
@@ -213,7 +171,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
   }
 
   const handleSubmit = async () => {
-    // 页面久开导致先前选好的起租时间变成过去：先回落到当前时刻并返回，让试算跟着重算
     if (isBeforeNow(form.leaseStart)) {
       setForm(f => ({ ...f, leaseStart: nowDatetimeInput() }))
       toast('起租时间已早于当前时间，已自动调整为当前时间，请确认金额后重新提交', 'warning')
@@ -234,17 +191,11 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
 
     setLoading(true)
     try {
-      // 一次成型地构造请求体：customerId 是后端必填字段（0 = 线下新客户），
-      // 分成「先建对象再赋值」会让 TS 检查不到 customerId 漏传——这里两个分支各自给全。
       const payload: CreateOrderPayload = {
         vehicleId: form.vehicleId,
-        // ⚠️ 必须传 datetime-local 的**本地时间字符串**，不能 toISOString()：
-        // 后者会转成 UTC（东八区少 8 小时），后端按本地时间比对与落库，
-        // 结果是「起租时间早于现在」被误判、订单里存的时间也整体差 8 小时。
         leaseStart: form.leaseStart,
         leaseEnd: form.leaseEnd,
         payType: form.payType,
-        // 权益只对已有客户生效：线下新客户尚未建档，服务端没有可核销的券/积分归属
         ...(mode === 'existing'
           ? {
               customerCouponId: couponAmount > 0 ? couponId : null,
@@ -277,30 +228,19 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
       requestIdRef.current = newRequestId()
       toast(mode === 'new' ? '线下订单创建成功，客户档案已同步建立' : '订单创建成功，车辆已置为在租状态', 'success')
 
-      // 开单后立即拉取小票，前台可当场打印交付客户（顾客端亦可在「我的订单」自助打印）
       let receiptOk = false
       try {
         const r: any = await printApi.orderReceipt(order.orderId)
         setReceipt(r.content)
         receiptOk = true
       } catch {
-        /* 小票拉取失败不影响订单本身：下方按 receiptOk 决定回到列表还是留在开单页 */
       }
 
       if (!receiptOk) {
-        // 小票打不开就直接回订单列表，不再停留在已提交的开单表单上（避免半提交态）
         onBack()
         return
       }
 
-      /**
-       * 关键：先清空表单，再刷新基础数据。
-       * 刚租出的车状态变为「在租」，会从「空闲」列表里消失。若不先 reset，
-       * 下方 loadBase 重拉列表后，受控下拉框仍指向已被移除的车辆 id，
-       * React 找不到匹配项会把它强制回退到「请选择车辆」，连带下方车辆提示、
-       * 费用试算、实名补录块一起消失，界面明显跳动，影响体验。
-       * 先 reset 到干净的开单态，再 loadBase 刷新空闲车/客户，下一单直接可用。
-       */
       resetForm()
       loadBase()
     } catch (e: any) {
@@ -310,11 +250,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
     }
   }
 
-  /**
-   * 扫码选车：扫到车后回填车辆下拉。
-   * 注意要跟「仅空闲可租」的列表核对一次 —— 扫到的车可能正在维保/已报废/在被别人租着，
-   * 这时不能直接选中，否则提交时后端必然拒绝，不如当场说清楚。
-   */
   const handleScanPick = (d: VehicleQrDetail) => {
     setShowScan(false)
     const found = vehicles.find(v => v.vehicleId === d.vehicleId)
@@ -328,7 +263,6 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
   }
 
   const resetForm = () => {
-    // 重置同样带出「当前时间 + 一天后」，不要把租期清空
     setForm({ customerId: 0, vehicleId: 0, ...DEFAULT_LEASE(), payType: '微信' })
     setNewCustomer({ name: '', idCard: '', phone: '' })
     setProfile({ fullName: '', idCard: '', contactPhone: '' })
@@ -429,7 +363,7 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
               <option value={0}>请选择车辆</option>
               {vehicles.map(v => <option key={v.vehicleId} value={v.vehicleId}>{v.vehicleNo} - {v.brand}</option>)}
             </select>
-            {/* 需求 4.2.2：支持 USB 扫码枪扫码，扫车身二维码即可调取车辆档案并选中 */}
+            {}
             <button type="button" className="btn-sm btn-sm-default" onClick={() => setShowScan(true)}>
               <Icon name="qrcode" size={14} />扫码选车
             </button>
@@ -464,7 +398,7 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
         {errors.leaseEnd && <div className="field-error">{errors.leaseEnd}</div>}
       </div>
 
-      {/* 已有客户但资料未完善 → 租车环节强制补录（实名认证） */}
+      {}
       {needProfile && (
         <div className="callout callout-warning">
           <div className="callout-head">
@@ -527,7 +461,7 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
             <div><span>会员折扣</span><strong>{(preview.discount * 10).toFixed(1)} 折</strong></div>
             <div>
               <span>押金</span>
-              {/* 信用受限时押金是乘过倍数的，把基数一并显示，免得顾客以为门店乱加钱 */}
+              {}
               <strong>
                 ¥{preview.deposit.toFixed(2)}
                 {preview.depositBase && preview.deposit > preview.depositBase
@@ -557,7 +491,7 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
         </div>
       )}
 
-      {/* ===== 柜台代客使用权益：券 / 积分 / 增值服务 ===== */}
+      {}
       {preview && (
         <div className="estimate" style={{ marginTop: 12 }}>
           <div className="estimate-head"><Icon name="coupon" size={16} chip />优惠与增值服务（柜台代选）</div>
@@ -669,7 +603,7 @@ export default function CreateOrderPanel({ onBack }: { onBack: () => void }) {
         />
       )}
 
-      {/* 扫码选车：扫码枪扫车身二维码 → 调取车辆档案 → 一键选中 */}
+      {}
       {showScan && (
         <VehicleQrLookup
           onClose={() => setShowScan(false)}

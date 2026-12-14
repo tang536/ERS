@@ -1,32 +1,28 @@
-﻿using System.Data;
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 
+// 启动时比对 EF 模型与真实表：模型新增的列尝试自动 ADD COLUMN，
+// 其余差异只写日志，不在运行时隐式改动线上结构。
 namespace ERental.Data;
 
-/// <summary>模型 ↔ 数据库的列级差异体检（安全网）</summary>
 public static class SchemaDrift
 {
-    /// <summary>体检并自愈可空列</summary>
     public static void Reconcile(AppDbContext db)
     {
         var existing = LoadColumns(db);
         var added = new List<string>();
         var manual = new List<string>();
 
-        // 这里只保留「遍历模型 → 逐列体检 → 汇总输出」的骨架，
-        // 单列的判断与执行拆到 InspectProperty，避免所有分支挤在同一方法里。
         foreach (var entity in db.Model.GetEntityTypes())
         {
-            // 视图映射也带「表名」外观，但 ALTER TABLE 对视图无效；
-            // 视图由 SchemaObjects 安装器统一维护，这里必须跳过。
             if (entity.GetViewName() is not null) continue;
 
             var table = entity.GetTableName();
-            if (string.IsNullOrEmpty(table)) continue;   // 无表映射的实体不参与补列
+            if (string.IsNullOrEmpty(table)) continue;
 
             foreach (var prop in entity.GetProperties())
                 InspectProperty(db, table, prop, existing, (added, manual));
@@ -35,12 +31,6 @@ public static class SchemaDrift
         ReportDrift(added, manual);
     }
 
-    /// <summary>体检单个属性的列，必要时补列或记入人工清单</summary>
-    /// <param name="db">用于执行补列 DDL 的上下文</param>
-    /// <param name="table">属性所属的表名</param>
-    /// <param name="prop">要核对的 EF 属性映射</param>
-    /// <param name="existing">已存在的 (表, 列)，补列成功后同步写入，避免后续重名判断漏掉</param>
-    /// <param name="report">汇总清单：Added 为已自动补齐，Manual 为需人工确认</param>
     private static void InspectProperty(
         AppDbContext db,
         string table,
@@ -49,8 +39,8 @@ public static class SchemaDrift
         (List<string> Added, List<string> Manual) report)
     {
         var column = prop.GetColumnName();
-        if (string.IsNullOrEmpty(column)) return;              // 无列映射的属性（如导航/影子属性）不参与
-        if (prop.IsPrimaryKey()) return;                       // 主键必然存在
+        if (string.IsNullOrEmpty(column)) return;
+        if (prop.IsPrimaryKey()) return;
         if (existing.Contains((table, column))) return;
 
         var storeType = ResolveStoreType(prop);
@@ -60,12 +50,6 @@ public static class SchemaDrift
             return;
         }
 
-        // DDL 交给 EF 迁移生成器按当前数据库提供程序拼（标识符转义、类型写法都由它负责）。
-        // 不自己拼串的原因：补列语句里「列类型」位置是必填的，一旦该位置被插值洞占住，
-        // IDE 的 SQL 语言注入会把洞替换成占位标识符，于是误报「应为类型」的语法错误。
-        // ⚠️ IsNullable 必须原样传 prop.IsNullable：曾经写成 !prop.IsNullable，
-        // 可空列被生成成 NOT NULL——往有数据的表加列直接失败
-        // （Incorrect datetime value: '0000-00-00'），空表则静默建成非空列，两种都错。
         var ddl = BuildAddColumnDdl(db, table, column, prop.ClrType, storeType, prop.IsNullable);
         if (ddl == null)
         {
@@ -75,7 +59,6 @@ public static class SchemaDrift
 
         if (!prop.IsNullable)
         {
-            // 非空列：给字段挑默认值属于业务决策，这里只把可直接执行的 ALTER 打出来交给人工
             report.Manual.Add($"{ddl}   —— 模型要求 NOT NULL，请确认默认值后执行");
             return;
         }
@@ -83,7 +66,6 @@ public static class SchemaDrift
         TryApplyAddColumn(db, table, column, storeType, ddl, existing, report);
     }
 
-    /// <summary>执行补列 DDL 并登记结果；失败不抛出，转人工清单（体检本身不该中断启动流程）</summary>
     private static void TryApplyAddColumn(
         AppDbContext db,
         string table,
@@ -105,7 +87,6 @@ public static class SchemaDrift
         }
     }
 
-    /// <summary>输出体检结论：自动补齐的列与需要人工确认的项</summary>
     private static void ReportDrift(List<string> added, List<string> manual)
     {
         if (added.Count > 0) Console.WriteLine($"[结构自愈] 自动补齐 {added.Count} 个缺失的可空列：{string.Join("、", added)}");
@@ -117,7 +98,6 @@ public static class SchemaDrift
         }
     }
 
-    /// <summary>读取当前库已有的「表</summary>
     private static HashSet<(string, string)> LoadColumns(AppDbContext db)
     {
         var set = new HashSet<(string, string)>();
@@ -133,7 +113,6 @@ public static class SchemaDrift
         return set;
     }
 
-    /// <summary>用 EF 迁移 SQL 生成器拼一条「补列」DDL —— 与当前数据库提供程序同源， 标识符转义（MySQL 反引号…</summary>
     private static string? BuildAddColumnDdl(AppDbContext db, string table, string column, Type clrType, string storeType, bool nullable)
     {
         try
@@ -159,7 +138,6 @@ public static class SchemaDrift
         }
     }
 
-    /// <summary>模型属性 → MySQL 存储类型</summary>
     private static string? ResolveStoreType(IProperty prop)
     {
         var configured = prop.GetColumnType();

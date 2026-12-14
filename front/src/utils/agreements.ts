@@ -1,15 +1,7 @@
-/**
- * 注册环节的两份协议全文。
- * 依据《个人信息保护法》与《网络安全法》，注册时必须向用户明示：
- * ① 服务条款（双方权利义务）；② 个人信息如何收集、使用与存储。
- * 这里把正文集中放在一处，注册页弹窗直接引用，避免文案散落在 JSX 里难以维护。
- */
-
 export interface AgreementDoc {
   key: 'service' | 'privacy'
   title: string
   updatedAt: string
-  /** 每段一个元素，弹窗按顺序渲染 */
   sections: { heading: string; body: string[] }[]
 }
 

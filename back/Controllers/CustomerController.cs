@@ -18,7 +18,6 @@ public class CustomerController(CustomerService svc) : ControllerBase
     private bool IsCustomer => User.IsInRole(AuthService.RoleCustomer);
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>客户列表：仅工作人员可查（顾客不可遍历他人档案）</summary>
     [HttpGet]
     [Authorize(Policy = Policies.AdminOrReception)]
     public async Task<IActionResult> GetCustomerInfo(string? keyword, string? level, string? accountStatus, string? profile, int page = 0, int pageSize = 0)
@@ -38,7 +37,6 @@ public class CustomerController(CustomerService svc) : ControllerBase
         });
     }
 
-    ///<summary>客户详情：管理员/前台可查任意客户，顾客仅能查自己；财务不再拥有客户 PII 读取权</summary>
     [HttpGet("{id:int}")]
     [Authorize(Policy = Policies.AdminOrReceptionOrCustomer)]
     public async Task<IActionResult> GetCustomerInfoById(int id)
@@ -81,7 +79,6 @@ public class CustomerController(CustomerService svc) : ControllerBase
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>客户消费记录：管理员/前台可查任意客户，顾客仅能查自己；财务不再拥有客户明细读取权</summary>
     [HttpGet("{id:int}/records")]
     [Authorize(Policy = Policies.AdminOrReceptionOrCustomer)]
     public async Task<IActionResult> GetCustomerRecords(int id, DateTime? from, DateTime? to, string? status)

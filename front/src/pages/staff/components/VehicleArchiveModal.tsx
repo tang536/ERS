@@ -13,10 +13,6 @@ const TYPE_TONE: Record<string, string> = {
   '验车': 'status-success',
 }
 
-/**
- * 车辆档案时间线（只读聚合）：把租赁、维保、盘点、验车、报废按时间倒序串起来，
- * 并汇总累计营收与维保成本。数据全部来自现有业务表，不额外建表。
- */
 export default function VehicleArchiveModal({ vehicleId, vehicleNo, onClose }: {
   vehicleId: number
   vehicleNo: string
@@ -33,8 +29,6 @@ export default function VehicleArchiveModal({ vehicleId, vehicleNo, onClose }: {
       .catch((e: any) => { if (alive) { toast(e?.message || '车辆档案加载失败', 'error'); onClose() } })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-    // onClose 是父组件每次渲染新建的内联函数，放进依赖会导致重复拉取；它在错误分支里只用于收尾
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vehicleId, toast])
 
   const net = data ? data.totalRevenue - data.maintenanceCost : 0

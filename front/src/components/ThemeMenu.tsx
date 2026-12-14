@@ -8,13 +8,6 @@ const META: Record<Theme, { label: string; icon: 'sun' | 'moon' | 'palette' }> =
   pink: { label: '粉色', icon: 'palette' },
 }
 
-/**
- * 主题切换按钮。
- *
- * 顶栏与落地页共用同一个组件：只有一个可用主题时整颗按钮隐藏（配置即界面）；
- * 有两种以上时点击一次就按可用顺序轮换到下一个，不弹菜单、不额外打断操作。
- * 选择只写 localStorage 与 html[data-theme]，不涉及后端偏好，换设备不会互相影响。
- */
 export default function ThemeMenu({ variant = 'header' }: { variant?: 'header' | 'landing' }) {
   const { theme, available, canToggle, toggleTheme } = useTheme()
 

@@ -2,7 +2,6 @@ using ERental.DTOs;
 
 namespace ERental.Tests;
 
-/// <summary>分页归一化：page 从 1 开始，pageSize 上限 200，pageSize ≤ 0 表示不分页</summary>
 public class PagingTests
 {
     [Theory]

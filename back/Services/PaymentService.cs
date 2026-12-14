@@ -15,16 +15,11 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
     private readonly BankPayService _bank = bank;
     private readonly ILogger<PaymentService> _logger = logger;
 
-    ///<summary>
-    /// 支付记录列表：日期区间**各自独立生效**（只传 from 或只传 to 都不会被忽略）。
-    /// 返回 PagedResult，不再用 Take(MaxUnpagedRows) 静默截断；默认 50 条/页，最多 200 条/页。
-    /// </summary>
     public async Task<PagedResult<PaymentDto>> GetAll(string? status = null, DateTime? from = null, DateTime? to = null, int page = 1, int size = 50)
     {
         var q = _db.PaymentRecords.AsNoTracking().AsQueryable();
         if (!string.IsNullOrEmpty(status)) q = q.Where(p => p.PayStatus == status);
 
-        // 两个边界分别判断：旧实现只在 from/to 同时存在时才过滤，单边日期会被悄悄忽略。
         if (from.HasValue) q = q.Where(p => p.PayTime.HasValue && p.PayTime >= from.Value.Date);
         if (to.HasValue) q = q.Where(p => p.PayTime.HasValue && p.PayTime < to.Value.Date.AddDays(1));
 
@@ -53,12 +48,10 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         return new PagedResult<PaymentDto>(rows, total, pageNo, pageSize);
     }
 
-    ///<summary>退款结果：Message 直接给前台/财务看，RealMoney 表示是否真的走了资金通道</summary>
     public sealed record RefundResult(string Message, bool RealMoney, decimal RefundedTotal, string PayStatus);
 
     public async Task<RefundResult> Refund(int payId, decimal amount, string? reason = null)
     {
-        //退款有两个入口：财务在支付记录上直接退（独立事务），以及结算流程内部退押金（外层已有事务）
         var ownsTx = _db.Database.CurrentTransaction == null;
         IDbContextTransaction? tx = null;
         try
@@ -74,7 +67,6 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         }
         catch (DbUpdateException ex) when (DbConcurrency.IsDuplicateKey(ex))
         {
-            //唯一索引/注意点：退款本身不改唯一键，这里兜的是支付记录被并发写入的极端情况
             if (tx != null) await tx.RollbackAsync();
             _logger.LogWarning(ex, "支付记录 {PayId} 退款时发生唯一键冲突", payId);
             throw new BusinessException("该笔退款正在被其他操作处理，请稍后刷新后重试");
@@ -90,10 +82,8 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         }
     }
 
-    ///<summary>退款主流程（必须在事务内、且已持有支付记录行锁的前提下调用）</summary>
     private async Task<RefundResult> RefundCoreAsync(int payId, decimal amount, string? reason)
     {
-        //行锁是这里的关键：并发退同一笔款时，第二个请求阻塞在锁上
         var p = await DbRowLock.LockPaymentAsync(_db, payId) ?? throw new BusinessException("支付记录不存在");
 
         if (p.PayStatus is "待支付" or "已取消") throw new BusinessException("该笔支付尚未成功，不能退款");
@@ -105,31 +95,24 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         if (amount > refundable) throw new BusinessException($"退款金额不能超过可退金额 ¥{refundable:0.00}");
 
         var newTotal = Math.Round(p.RefundAmount + amount, 2);
-        //幂等键：通道无关，只由「支付记录+累计应退额」决定（规则见 RefundKey）
         var requestNo = RefundKey.For(p.PayId, newTotal);
         var payType = p.PayType ?? "";
 
-        //商户订单号（out_trade_no）：首付款沿用租赁订单号
         var merchantOutTradeNo = !string.IsNullOrWhiteSpace(p.OutTradeNo) ? p.OutTradeNo : await OrderNoOfAsync(p.OrderId);
 
-        //① 支付宝真实通道：必须走网关
         var viaAlipay = await TryRefundByAlipayAsync(p, payType, merchantOutTradeNo, requestNo, amount, reason, newTotal);
         if (viaAlipay != null) return viaAlipay;
 
-        //② 微信真实通道：APIv3 退款，金额单位为分（服务内部换算）
         var viaWechat = await TryRefundByWechatAsync(p, payType, merchantOutTradeNo, requestNo, amount, reason, newTotal);
         if (viaWechat != null) return viaWechat;
 
-        //③ 银行卡真实通道：通用收银网关退款（按同一套 HMAC 签名）
         var viaBank = await TryRefundByBankAsync(p, payType, merchantOutTradeNo, requestNo, amount, reason, newTotal);
         if (viaBank != null) return viaBank;
 
-        //④ 模拟/凭证不全：未进入任何真实通道，只记账、如实告知
         var why = string.IsNullOrEmpty(payType) || payType == "支付宝" ? "当前为模拟支付模式，没有真实资金流" : $"{payType}通道未配置真实凭证（收款走的是模拟收银台）";
         return await LedgerRefundAsync(p, newTotal, amount, payType, why);
     }
 
-    ///<summary>支付宝真实通道退款</summary>
     private async Task<RefundResult?> TryRefundByAlipayAsync(Models.PaymentRecord p, string payType, string merchantOutTradeNo,
         string requestNo, decimal amount, string? reason, decimal newTotal)
     {
@@ -146,7 +129,6 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         throw new BusinessException(msg);
     }
 
-    ///<summary>微信真实通道退款</summary>
     private async Task<RefundResult?> TryRefundByWechatAsync(Models.PaymentRecord p, string payType, string merchantOutTradeNo,
         string requestNo, decimal amount, string? reason, decimal newTotal)
     {
@@ -163,7 +145,6 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         throw new BusinessException(msg);
     }
 
-    ///<summary>银行卡真实通道退款</summary>
     private async Task<RefundResult?> TryRefundByBankAsync(Models.PaymentRecord p, string payType, string merchantOutTradeNo,
         string requestNo, decimal amount, string? reason, decimal newTotal)
     {
@@ -180,7 +161,6 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         throw new BusinessException(msg);
     }
 
-    ///<summary>网关侧「交易不存在」类错误的识别：覆盖支付宝/微信/银行卡的中英文表述</summary>
     private static bool IsTradeNotFound(string msg)
     {
         if (string.IsNullOrWhiteSpace(msg)) return false;
@@ -194,7 +174,6 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
             || msg.Contains("INVALID_TRANSACTION", StringComparison.OrdinalIgnoreCase);
     }
 
-    ///<summary>账面退款（无真实资金流）：写累计退款额、按是否退满改状态，返回如实告知的文案</summary>
     private async Task<RefundResult> LedgerRefundAsync(Models.PaymentRecord p, decimal newTotal, decimal amount, string channel, string cause)
     {
         p.ApplyRefund(newTotal);
@@ -203,7 +182,6 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         return new RefundResult($"{cause}，已对{name}作账面退款 ¥{amount:0.00}（累计 ¥{newTotal:0.00}）；未发生真实资金划转，请线下退还现金并留存凭证。", false, newTotal, p.PayStatus);
     }
 
-    ///<summary>退款成功后统一落库：写累计金额、按是否退满改状态，返回给前端的文案带上通道名与请求号</summary>
     private async Task<RefundResult> ApplyRefundedAsync(Models.PaymentRecord p, decimal newTotal, decimal amount, string channel, string requestNo)
     {
         p.ApplyRefund(newTotal);
@@ -211,23 +189,17 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         return new RefundResult($"{channel}原路退款 ¥{amount:0.00} 已受理（累计 ¥{newTotal:0.00}，请求号 {requestNo}）", true, newTotal, p.PayStatus);
     }
 
-    ///<summary>取订单号：微信/银行卡退款都支持按商户订单号定位原交易，不必依赖交易号</summary>
     private async Task<string> OrderNoOfAsync(int orderId) => await _db.RentalOrders.Where(o => o.OrderId == orderId).Select(o => o.OrderNo).FirstOrDefaultAsync() ?? string.Empty;
 
-    //支付状态查询原先在 PaymentController 里直接注入 AppDbContext 拼查询、改实体、SaveChanges
-
-    ///<summary>按订单号取订单（保留跟踪，主动查单后需要 Reload 看到最新状态）</summary>
     public async Task<Models.RentalOrder?> FindOrderAsync(string orderNo) =>
         await _db.RentalOrders.FirstOrDefaultAsync(o => o.OrderNo == orderNo);
 
-    ///<summary>按商户交易号定位补缴单主键</summary>
     public async Task<int?> FindSupplementPayIdAsync(string outTradeNo) =>
         await _db.PaymentRecords.AsNoTracking()
             .Where(p => p.OutTradeNo == outTradeNo && p.BizType == "supplement")
             .Select(p => (int?)p.PayId)
             .FirstOrDefaultAsync();
 
-    ///<summary>本单最近一次选择的支付渠道（空串表示顾客还没点过「去支付」）</summary>
     public async Task<string> LatestPayTypeAsync(int orderId) =>
         await _db.PaymentRecords.AsNoTracking()
             .Where(p => p.OrderId == orderId)
@@ -235,17 +207,14 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
             .Select(p => p.PayType ?? "")
             .FirstOrDefaultAsync() ?? "";
 
-    ///<summary>主动查单会当场幂等入账，轮询侧必须重载实体</summary>
     public async Task ReloadAsync(Models.RentalOrder order) => await _db.Entry(order).ReloadAsync();
 
-    ///<summary>本单最近一笔「钱到过账」的支付记录（含部分退款/已退款，结算后交易号才不丢）</summary>
     public async Task<Models.PaymentRecord?> LatestArrivedAsync(int orderId) =>
         await _db.PaymentRecords.AsNoTracking()
             .Where(p => p.OrderId == orderId && PayStatuses.MoneyArrived.Contains(p.PayStatus))
             .OrderByDescending(p => p.PayId)
             .FirstOrDefaultAsync();
 
-    ///<summary>按支付记录主键取数（只读）</summary>
     public async Task<Models.PaymentRecord?> FindPayRecordAsync(int payId, string? bizType = null)
     {
         var q = _db.PaymentRecords.AsNoTracking().Where(p => p.PayId == payId);
@@ -253,11 +222,9 @@ public class PaymentService(AppDbContext db, AlipayService alipay, PayConfigServ
         return await q.FirstOrDefaultAsync();
     }
 
-    ///<summary>订单是否属于该顾客：补缴单越权校验用，不信任前端传来的 customerId</summary>
     public async Task<bool> IsOrderOwnedByAsync(int orderId, int customerId) =>
         await _db.RentalOrders.AnyAsync(o => o.OrderId == orderId && o.CustomerId == customerId);
 
-    ///<summary>发起支付时把「待定」占位渠道改成顾客本次所选，一次落库完成</summary>
     public async Task SetPendingChannelAsync(int orderId, string payType)
     {
         var pending = await _db.PaymentRecords

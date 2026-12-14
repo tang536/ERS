@@ -28,53 +28,31 @@ export default function Customers() {
   const [editVersion, setEditVersion] = useState(0)
   const [form, setForm] = useState({ ...EMPTY })
   const [errors, setErrors] = useState<Record<string, string>>({})
-  /** 身份证号的遮字开关：新增/查看客户时默认遮字（门店人多眼杂），点眼睛看全 */
   const [idShow, setIdShow] = useState(false)
-  // 会员类型（折扣唯一真源，取自会员管理页维护的权益表）
   const [rights, setRights] = useState<MemberRights[]>([])
-  // 客户记录弹窗：一个入口两个页签（消费记录 / 会员记录），避免操作列按钮过密
   const [recordOf, setRecordOf] = useState<{ customer: Customer; tab: 'consume' | 'member' | 'points' } | null>(null)
-  /** 企业月结 / 信用免押：行内小入口打开独立弹窗，避免操作列再加按钮 */
   const [creditOf, setCreditOf] = useState<Customer | null>(null)
-  // 消费记录（需求 4.2.3）：draft 是正在输入的筛选，applied 是已生效的筛选（回车/点查询才发请求）
   const [recordsData, setRecordsData] = useState<any | null>(null)
   const [recordsLoading, setRecordsLoading] = useState(false)
   const [recordsError, setRecordsError] = useState('')
   const [recordDraft, setRecordDraft] = useState({ from: '', to: '', status: '' })
   const [recordFilter, setRecordFilter] = useState({ from: '', to: '', status: '' })
-  /** 积分概要（工作台客户记录弹窗「积分」页签） */
   const [pointsData, setPointsData] = useState<PointSummary | null>(null)
   const [pointsLoading, setPointsLoading] = useState(false)
-  /**
-   * 消费记录默认筛选：**近 30 天**（含今天），与报表页、操作日志、结算记录同一口径。
-   * 打开弹窗时刷新一次并固定，「重置」回的也是用户打开时看到的区间（跨午夜不漂移）。
-   * 日期框可改、可清空，清空即查该客户全部历史订单。
-   */
   const defaultRecordRangeRef = useRef(recentDateRange(30))
   const makeRecordFilter = () => {
     const r = defaultRecordRangeRef.current
     return { from: r.from, to: r.to, status: '' }
   }
-  // 会员记录（购买 / 调整）
   const [memberRows, setMemberRows] = useState<{ action: string; logTime: string }[]>([])
   const [memberLoading, setMemberLoading] = useState(false)
-  // 表头级联筛选：会员等级列（选项来自数据字典 dict.member_level / 会员权益表）
   const [levelFilter, setLevelFilter] = useState('')
-  // 状态筛选：全部 / 正常 / 已注销 / 待完善
   const [statusFilter, setStatusFilter] = useState('')
-  /**
-   * 服务端分页：原来一次取全量再在前端筛，
-   * 门店客户上千后首屏要等整包 JSON 落地，而且计数（待完善/已注销）只能靠前端数，
-   * 与后端总量必然漂移。现在筛选条件（含"资料是否完善"这个派生条件）全部下推，
-   * 列表与总数都由后端算，翻页只取当前页。
-   */
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [total, setTotal] = useState(0)
-  /** 角标计数（与当前筛选无关，独立统计），列表分页后前端拿不到全集，只能单独问后端 */
   const [counts, setCounts] = useState({ deactivated: 0, incomplete: 0 })
 
-  /** 状态筛选 → 后端查询参数（'active' 是"正常且有完整租车资料"，两个条件同时下推） */
   const statusQuery = (): { accountStatus?: string; profile?: 'completed' | 'incomplete' } => {
     if (statusFilter === 'active') return { accountStatus: '正常', profile: 'completed' }
     if (statusFilter === 'incomplete') return { profile: 'incomplete' }
@@ -103,7 +81,6 @@ export default function Customers() {
 
   useEffect(() => { load() }, [keyword, levelFilter, statusFilter, page, pageSize])
 
-  // 角标：只问总数（pageSize=1），不拉列表——这两个数字是标题栏上的提示，不需要明细
   useEffect(() => {
     Promise.all([
       customerApi.page({ accountStatus: '已注销', page: 1, pageSize: 1 }),
@@ -112,7 +89,6 @@ export default function Customers() {
       .then(([a, b]: any) => setCounts({ deactivated: a?.data?.total || 0, incomplete: b?.data?.total || 0 }))
       .catch(() => setCounts({ deactivated: 0, incomplete: 0 }))
   }, [])
-  // 会员类型一次性拉取：编辑弹窗的等级下拉与折扣联动都以它为准
   useEffect(() => {
     memberApi.rights().then((r: any) => setRights(r.data || [])).catch(() => setRights([]))
   }, [])
@@ -127,7 +103,6 @@ export default function Customers() {
 
   const openEdit = (c: Customer) => {
     setEditId(c.customerId)
-    // 记录打开表单时的版本号：提交时回传，后端比对拦截并发覆盖
     setEditVersion(c.version ?? 0)
     setForm({
       idCard: c.idCard || '',
@@ -161,7 +136,6 @@ export default function Customers() {
     if (!validate()) return
     try {
       if (editId) {
-        // version 是并发基准：后端 WHERE version 比对，冲突时报"刚被其他人员修改"
         await customerApi.update(editId, {
           ...form,
           version: editVersion,
@@ -177,15 +151,10 @@ export default function Customers() {
     } catch (e: any) {
       const msg = e?.message || '操作失败'
       toast(msg, 'error')
-      // 并发冲突提示后立即刷新，让用户看到最新数据再决定是否重做
       if (String(msg).includes('刚被')) load()
     }
   }
 
-  /**
-   * 客户消费记录（需求 4.2.3）。
-   * 一行 = 一张订单，金额直接取支付流水合计；筛选按订单创建时间与订单状态。
-   */
   const fetchRecords = async (c: Customer, filter: { from: string; to: string; status: string }) => {
     setRecordsLoading(true)
     setRecordsError('')
@@ -231,14 +200,6 @@ export default function Customers() {
     }
   }
 
-  /**
-   * 删除客户档案（系统操作 #81 删除客户档案）。
-   *
-   * 只对「零订单」的客户能真正删掉：后端在客户名下有租赁订单时会直接拒绝，
-   * 因为 rental_order 的客户外键是级联删除，物理删除会连带抹掉订单与支付流水，
-   * 与需求 7.1「数据可追溯」冲突。有订单的客户该走「注销」（账号状态转为已注销），
-   * 拦截发生在后端，前端把后端给的可读原因原样弹出来即可。
-   */
   const handleDelete = async (c: Customer) => {
     const ok = await confirm({
       title: '删除客户档案',
@@ -257,7 +218,6 @@ export default function Customers() {
     }
   }
 
-  /** 打开客户记录弹窗；默认停在「消费记录」，切页签按需懒加载 */
   const openRecord = (c: Customer, tab: 'consume' | 'member' | 'points' = 'consume') => {
     defaultRecordRangeRef.current = recentDateRange(30)
     const initial = makeRecordFilter()
@@ -292,7 +252,6 @@ export default function Customers() {
   }
 
   const incomplete = counts.incomplete
-  // 注销是逻辑注销：记录保留、不物理删除（需求 7.1 可追溯），只在此处标记状态
   const isDeactivated = (c: Customer) => c.accountStatus === '已注销'
   const deactivated = counts.deactivated
 
@@ -355,15 +314,15 @@ export default function Customers() {
             </tr>
           </thead>
           <tbody>
-            {/* 筛选已在后端做（含"资料是否完善"这类派生条件），这里直接渲染当前页 */}
+            {}
             {list.map(c => (
               <tr key={c.customerId}>
                 <td className="mono col-hide-md">{c.loginAccount || '—'}</td>
                 <td>{c.fullName}</td>
                 <td className="mono">{c.idCard || '—'}</td>
                 <td>{c.contactPhone || '—'}</td>
-                {/* 折扣并入等级标签：等级与折扣一一对应（会员类型表是唯一真源），
-                    分两列等于把同一信息占两份宽度 */}
+                {
+}
                 <td>
                   <span className="status-tag status-primary">
                     {c.memberLevel}{c.memberDiscount < 1 ? ` · ${(c.memberDiscount * 10).toFixed(1)}折` : ''}
@@ -379,9 +338,8 @@ export default function Customers() {
                     ? <span className="status-tag status-success">已完善</span>
                     : <span className="status-tag status-warning">待完善</span>}
                 </td>
-                {/* 信用标签：只显示「确实发生过」的项，干净的客户给一个「良好」，
-                    免得整列都是 0 次/¥0 反而看不出谁有问题。
-                    这三项是门店判断「要不要收押金、要不要免押」的实际依据。 */}
+                {
+}
                 <td>
                   {(c.unpaidSupplementCount || 0) > 0 || (c.overdueCount || 0) > 0 || Number(c.damageTotal || 0) > 0 ? (
                     <div className="credit-tags">
@@ -407,8 +365,8 @@ export default function Customers() {
                 </td>
                 <td className="cell-time col-hide-lg col-hide-xl">{fmtD(c.createTime)}</td>
                 <td>
-                  {/* 操作列统一收进 RowActions：三个按钮裸排会把 1440px 下的表格撑到 1180，
-                      末列「删除」被 .table-wrap 裁掉一半。折叠成「操作」菜单后列宽恒定。 */}
+                  {
+}
                   <RowActions
                     items={[
                       { key: 'edit', label: '编辑', onClick: () => openEdit(c) },
@@ -465,8 +423,8 @@ export default function Customers() {
               </div>
               <div className="form-group">
                 <label>身份证号 {!editId && <span className="req">*</span>}</label>
-                {/* 默认遮字：顾客站在柜台前报名字时，屏幕上不该直接摊出完整证件号；
-                    需要核对时点小眼睛看全，读卡器刷证写入不受影响 */}
+                {
+}
                 <div className={`input-affix ${errors.idCard ? 'has-error' : ''}`}>
                   <input
                     value={form.idCard}
@@ -502,7 +460,7 @@ export default function Customers() {
               <div className="form-row">
                 <div className="form-group">
                   <label>会员等级</label>
-                  {/* 等级下拉来自会员类型表（会员管理页维护），折扣自动联动——不再手填 */}
+                  {}
                   <select
                     value={form.memberLevel}
                     onChange={e => {
@@ -531,7 +489,7 @@ export default function Customers() {
           </div>
         </div>
       )}
-      {/* 客户记录：消费记录（需求 4.2.3）/ 会员记录，一个入口两个页签，含已注销客户（记录随注销保留） */}
+      {}
       {recordOf && (
         <div className="modal-overlay" onClick={() => setRecordOf(null)}>
           <div className="modal modal-lg" onClick={e => e.stopPropagation()}>

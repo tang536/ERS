@@ -17,37 +17,19 @@ import SupplementCollectModal, { SUPPLEMENT_CHANNELS, supplementMeta } from '@/p
 import InvoiceQueueModal from '@/pages/staff/components/InvoiceQueueModal'
 import { ReturnRequestPanel } from '@/pages/staff/components/OpsExtPanels'
 
-/**
- * 结算弹窗的初始值：逾期费/损坏费默认 0，备注空。
- * 补缴收款方式默认「现金」——门店最常见的就是当场收现金；
- * 选另外三种（支付宝/微信/银行卡）会在结算时预生成一张待支付补缴单，顾客可自助在线缴。
- *
- * 还车验车三项（电量 / 车况备注 / 现场照片）与结算同屏，是因为损坏费本来就是凭车况定的：
- * 前台一边看车一边填钱，证据和金额必须一起落库，分两步很容易只填了钱没留证。
- */
 const emptyForm = () => ({
   orderId: 0, overdueFee: 0, damageFee: 0, remark: '', supplementPayMethod: '现金',
   batteryLevel: '' as string, conditionNote: '', hoPhotos: [] as string[],
-  /** 应退金额的前台确认：模拟支付/现金支付没有真实资金流，必须当场确认钱怎么退 */
   refundConfirmed: false,
 })
 
 export default function Settlements() {
   const { toast, confirm } = useUI()
-  /**
-   * 用况3「归还车辆结算」的发起者是前台，该页面也只对前台开放（管理员不参与资金办理）。
-   * 这里仍按角色判断一次作为防御：万一以后往 permissions.ts 里加了别的角色，
-   * 页面也不会去请求越权的订单接口、不会露出结算按钮。
-   */
   const { hasRole } = useAuth()
   const canOperate = hasRole([ROLE.ADMIN, ROLE.RECEPTION])
   const canFinance = hasRole([ROLE.ADMIN, ROLE.FINANCE])
   const [showInvoices, setShowInvoices] = useState(false)
   const [list, setList] = useState<any[]>([])
-  /**
-   * 服务端分页：原来是一次全量返回 + 前端本地过滤，结算单一年就上千行，
-   * 首屏迟早被这一坨 JSON 拖住。现在「日期区间 + 关键词 + 页码」都由后端裁，前端只渲染当页。
-   */
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
@@ -57,10 +39,8 @@ export default function Settlements() {
   const [form, setForm] = useState(emptyForm())
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [receipt, setReceipt] = useState<string | null>(null)
-  /** 结算试算结果（逾期费 / 实际租金 / 预计退还补缴），选定订单后拉取 */
   const [preview, setPreview] = useState<any>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
-  /** 损坏费阈值（0 = 不启用自动转维保）：告诉前台这笔赔偿会不会让车下线 */
   const damageThreshold = Number(preview?.damageMaintenanceThreshold ?? 0)
   const damageThresholdHint = (fee: number) => {
     if (damageThreshold <= 0) return '未启用「损坏费自动转维保」（阈值为 0）：只计赔偿，车辆状态不变。'
@@ -68,31 +48,15 @@ export default function Settlements() {
       ? `已达 ¥${damageThreshold.toFixed(2)} 阈值：结算后车辆自动转入「维保中」。`
       : `未达 ¥${damageThreshold.toFixed(2)} 阈值：只计赔偿，车辆状态不变。`
   }
-  /** 正在催缴的结算单 id（只用于按钮 loading 态，防止连点） */
   const [reminding, setReminding] = useState<number | null>(null)
-  /**
-   * 结算进行中：提交后要等后端算实际租金、再调用支付宝/微信原路退款，网络慢时能卡十几秒。
-   * 期间必须给前台一个明确的「还在跑」的信号，并且挡住所有点击，避免以为没反应就重复提交。
-   */
   const [settling, setSettling] = useState(false)
   const [settleSec, setSettleSec] = useState(0)
-  /** 结算弹窗里的「扫码选择订单」开关 */
   const [showScan, setShowScan] = useState(false)
-  /**
-   * 待收款补缴账单：**入口存在当且仅当这里非空**。
-   * 后端只返回「补缴未收清」的结算单（现金已收、线上已到账的都不会出现），
-   * 所以前端不需要再判一次"逾期且没交完"——列表空就整块不渲染。
-   */
   const [bills, setBills] = useState<any[]>([])
   const [showBills, setShowBills] = useState(false)
   const [billsLoading, setBillsLoading] = useState(false)
-  /** 正在收款的结算单：{ settleId, amount } —— 结算完立刻弹出，或从入口/表格行再次打开 */
   const [collect, setCollect] = useState<{ settleId: number; amount: number } | null>(null)
 
-  /**
-   * 验车记录弹窗：管理员/财务只查看照片与电量（核对损坏费是否赔得其所），
-   * 前台还能补登「取车」快照——顾客取车时那份证据最容易漏。
-   */
   const [handover, setHandover] = useState<{ orderId: number; orderNo: string } | null>(null)
   const [handoverList, setHandoverList] = useState<any[]>([])
   const [handoverLoading, setHandoverLoading] = useState(false)
@@ -102,27 +66,15 @@ export default function Settlements() {
   const [hoSaving, setHoSaving] = useState(false)
   const [hoUploading, setHoUploading] = useState(false)
 
-  /**
-   * 结算记录筛选：关键词 + 结算时间区间，纯本地过滤（列表由接口一次全量返回）。
-   *
-   * 日期默认带出**近 30 天**（含今天）而不是留空：留空时两个日期框只显示「年/月/日」占位，
-   * 看不出查的是哪段时间，月底对账很容易漏掉更早的记录。与报表页、操作日志同一口径。
-   * 日期框可改、可清空，清空即查全部历史。
-   *
-   * 默认值在挂载时算一次并固定下来（ref）：跨午夜时不漂移，
-   * 「重置」回的也永远是用户打开页面时看到的那个区间，而不是凌晨后的新区间。
-   */
   const defaultRangeRef = useRef(recentDateRange(30))
   const DEF_FROM = defaultRangeRef.current.from
   const DEF_TO = defaultRangeRef.current.to
   const [filterKw, setFilterKw] = useState('')
   const [filterFrom, setFilterFrom] = useState(DEF_FROM)
   const [filterTo, setFilterTo] = useState(DEF_TO)
-  /** 表头排序（纯本地）：空串 = 后端给的默认顺序（结算时间倒序） */
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
 
-  /** 拉当页结算记录：日期区间、关键词、页码全部交给后端裁，不再本地过滤 */
   const loadRecords = async () => {
     setLoading(true)
     try {
@@ -142,21 +94,10 @@ export default function Settlements() {
     }
   }
 
-  /**
-   * 拉「可结算订单」：只对前台有意义（管理员/财务不发起结算，
-   * 也就不必请求订单接口，避免用只读角色去撞 AdminOrReception）。
-   * 可结算订单含「已支付 / 租赁中」两类（见 SettlementService.Settle 状态口径），
-   * 故两类都拉下来合并去重——这样扫码归还时，正在租赁中的车辆其订单也在待选列表里。
-   */
   const loadOrders = async () => {
     if (!canOperate) return
     try {
       const [o1, o2]: any[] = await Promise.all([orderApi.waitReturn(), orderApi.list('租赁中')])
-      /**
-       * 到期未还的订单排到最前：租期一到，这笔单子就该出现在结算流程里，
-       * 让前台一眼看到要先处理谁，而不是按创建时间埋在一堆单子中间。
-       * 已提交还车申请的也跟着靠前——那也是等人处理的单。
-       */
       const merged: any[] = []
       const seen = new Set<number>()
       for (const o of [...(o1.data || []), ...(o2.data || [])]) {
@@ -172,16 +113,12 @@ export default function Settlements() {
     }
   }
 
-  /** 结算完成或筛选变化后统一刷新：单据列表 + 待结算订单 */
   const load = async () => {
     await Promise.all([loadRecords(), loadOrders()])
   }
 
-  /** 首次进页面只拉订单；记录由下面的副作用（含 300ms 防抖）负责 */
   useEffect(() => { loadOrders() }, [])
 
-  // 验车记录弹窗是「核赔/补登证据」的高风险操作：ESC 关闭 + 焦点圈在弹窗内，
-  // 避免键盘用户 Tab 到遮罩后的页面误触结算按钮。
   useEffect(() => {
     if (!handover) return
     const dialog = handoverModalRef.current
@@ -203,20 +140,11 @@ export default function Settlements() {
     return () => { document.removeEventListener('keydown', onKey); previous?.focus?.() }
   }, [handover])
 
-
-  /**
-   * 筛选/翻页触发重新查询。关键词是边打字边查，300ms 防抖足够，
-   * 否则每敲一个字就打一次库；日期与页码不用防抖，但走同一个副作用便于统一。
-   */
   useEffect(() => {
     const t = window.setTimeout(() => { loadRecords() }, 300)
     return () => window.clearTimeout(t)
   }, [page, pageSize, filterFrom, filterTo, filterKw])
 
-  /**
-   * 拉「待收款」账单。silent = 轮询用：不显示 loading、失败不弹错，
-   * 免得网络抖一下就在收银台上跳一个红色提示。
-   */
   const loadBills = async (silent = false) => {
     if (!canOperate) return
     if (!silent) setBillsLoading(true)
@@ -233,25 +161,14 @@ export default function Settlements() {
   useEffect(() => {
     if (!canOperate) return
     loadBills()
-    /**
-     * 8 秒静默轮询：钱可能是顾客自己扫码付的、也可能是别的同事在另一台机器上收的，
-     * 前台这一屏必须自己跟上，不能等人点刷新。全站唯一一次"常驻轮询"，
-     * 代价是一条只查结算表的小查询，换来入口计数与收款状态始终是实时的。
-     */
     const t = window.setInterval(() => loadBills(true), 8000)
     return () => window.clearInterval(t)
   }, [canOperate])
 
-  /** 是否处于筛选态：决定空状态文案（日期回到默认区间不算筛选） */
   const hasFilter = !!(filterKw.trim() || filterFrom !== DEF_FROM || filterTo !== DEF_TO)
 
-  /**
-   * 排序仍留在前端，但只作用在**当页**：筛选和分页已交给后端，
-   * 「点表头看这笔单里金额最大的几笔」这个柜台习惯要继续可用。
-   */
   const filteredList = useMemo(() => {
     const rows = list
-    // 排序在筛选之后做：先圈出这批单，再按金额/时间排，符合「先看范围再比大小」的习惯
     if (!sortBy) return rows
     const dir = sortDir === 'asc' ? 1 : -1
     const val = (r: any): number | string => {
@@ -272,7 +189,6 @@ export default function Settlements() {
     })
   }, [list, sortBy, sortDir])
 
-  /** 点表头：同列翻转方向，换列默认从大到小（先看金额最大的那几笔） */
   const toggleSort = (key: string) => {
     if (key === sortBy) setSortDir(d => (d === 'asc' ? 'desc' : 'asc'))
     else { setSortBy(key); setSortDir('desc') }
@@ -284,33 +200,16 @@ export default function Settlements() {
     setShowModal(true)
   }
 
-  /**
-   * 结算弹窗里当前选中的订单。
-   * 前台核验时必须「一眼看到这单原来约的是什么」：起租、约定还车、约定时长、下单预收租金。
-   * 这些信息都在订单上，不该逼着人去「租赁订单」页翻一遍再回来算账。
-   */
   const settleTarget = orders.find(o => o.orderId === form.orderId)
-  /** 约定用车小时数（与后端计费口径一致：向上取整，不足 1 小时按 1 小时） */
   const plannedHours = settleTarget
     ? Math.max(1, Math.ceil(
         (new Date(settleTarget.leaseEnd).getTime() - new Date(settleTarget.leaseStart).getTime()) / 3_600_000))
     : 0
 
-  /**
-   * 结算实时净额 = 试算净额 − 当前录入的损坏费。
-   * 后端 SettlementMath 把「多退少补」收口成一个净额：refundAmount 与 supplementAmount 只会有一个 > 0，
-   * 所以 baseNet = refundAmount − supplementAmount 就是不含损坏费的净额；损坏费永远从净额里扣，
-   * 不能只减 refundAmount——补缴单会被算成 0，损坏费还会把补缴方向算反。
-   */
   const previewNet = preview
     ? preview.refundAmount - preview.supplementAmount - (form.damageFee || 0)
     : 0
 
-  /**
-   * 选定订单即拉一次试算：逾期费必须**当场可见**（未逾期也显示 ¥0.00）。
-   * 用 alive 标记丢弃过期响应——前台连续换单时，先发的请求可能后到，
-   * 不丢弃就会出现「选的是 B 单、显示的是 A 单的金额」。
-   */
   useEffect(() => {
     if (!showModal || !form.orderId) { setPreview(null); return }
     let alive = true
@@ -322,24 +221,10 @@ export default function Settlements() {
     return () => { alive = false }
   }, [showModal, form.orderId])
 
-  /** 已到期的待结算订单（到期时间已过、还没完结） */
   const dueOrders = orders.filter((o: any) => o.isOverdue)
-  /**
-   * 顾客自助提交的还车申请，等前台处理。
-   * 必须叠加「订单仍在租」：订单一旦「已完结 / 已取消」，申请就失去可执行的对象，
-   * 再留在待办里只会把前台引向一个点不动的「审核」按钮。
-   */
   const isOpenOrder = (o: any) => o.orderStatus === '已支付' || o.orderStatus === '租赁中'
   const pendingReturns = orders.filter((o: any) => o.earlyReturnStatus === '待审核' && isOpenOrder(o))
 
-  /**
-   * 申请单两层结构：
-   *   「查看申请单」打开**汇总表**——只在租订单的还车申请（实际就是待审核那批）；
-   *   汇总表行内「审核」再打开单笔申请单详情弹窗，审核动作（通过 / 驳回）在详情弹窗内完成。
-   * 汇总数据**按需加载**：页面日常加载只拉「已支付」单，点开汇总才拉一次全量再筛——
-   * 完结单的申请在结算时已一并关闭，不值得为它常驻一次全量请求，
-   * 也不该列进待办（那会变成点不动的「审核」按钮，见 loadRequests 的过滤条件）。
-   */
   const [showRequests, setShowRequests] = useState(false)
   const [requests, setRequests] = useState<any[] | null>(null)
   const [requestsLoading, setRequestsLoading] = useState(false)
@@ -347,18 +232,13 @@ export default function Settlements() {
   const [rejectReason, setRejectReason] = useState('')
   const [reviewError, setReviewError] = useState('')
   const [reviewing, setReviewing] = useState(false)
-  /** 审核即验车：损坏费在此录入，随「通过并结算」一起提交，后端当场生成结算单 */
   const [reviewDamageFee, setReviewDamageFee] = useState(0)
-  /** 结算备注（车况说明 / 随车物品清点），顾客在结算单上也能看到 */
   const [reviewRemark, setReviewRemark] = useState('')
 
   const loadRequests = async () => {
     setRequestsLoading(true)
     try {
       const res: any = await orderApi.list()
-      // 全量列表里会带出历史订单的申请状态，但只有「订单仍在租」的申请才值得进汇总表：
-      // 已完结订单的申请随结算一并关闭（后端已收口），残留的「待审核」是早期数据的尾巴，
-      // 列出来只会让人反复点一个注定失败的「审核」。
       setRequests((res.data || []).filter((o: any) => o.earlyReturnStatus && isOpenOrder(o)))
     } catch (e: any) {
       toast(e?.message || '申请记录加载失败', 'error')
@@ -373,7 +253,6 @@ export default function Settlements() {
     loadRequests()
   }
 
-  /** 申请状态 → 展示样式 */
   const requestStatusTag = (s: string) =>
     s === '待审核' ? 'status-warning' : s === '已通过' ? 'status-success' : 'status-danger'
 
@@ -385,16 +264,11 @@ export default function Settlements() {
     setReviewRemark('')
   }
 
-  /** 已租时长（小时）：申请单里给前台一个「顾客已经用了多久」的直观量 */
   const rentedHours = (o: any) => {
     const ms = Date.now() - new Date(o.leaseStart).getTime()
     return Math.max(0, Math.round(ms / 36e5 * 10) / 10)
   }
 
-  /**
-   * 审核 + 结算一步完成：通过 = 验车完成，损坏费在此填清，后端当场生成结算单。
-   * 顾客随后在自己的订单页看到结算单，自行选择「在线支付」或「到店缴纳」。
-   */
   const handleReview = async (approve: boolean) => {
     const o = reviewOrder
     if (!o) return
@@ -425,9 +299,7 @@ export default function Settlements() {
       if (!approve) {
         toast('已驳回该申请', 'success')
       } else {
-        // 后端把「钱到底动没动」写成一句话，直接展示，不用前端再猜
         toast(res?.message || '已通过并完成结算', 'success')
-        // 结算产生补缴时把收款窗顶出来：顾客若选择到店缴纳，前台在这里当场收现金即可
         if (res?.data?.needCollect) {
           setCollect({ settleId: res.data.settleId, amount: Number(res.data.supplementAmount) || 0 })
         }
@@ -435,16 +307,11 @@ export default function Settlements() {
       setReviewOrder(null)
       await load()
       await loadBills(true)
-      // 申请单汇总表开着时同步刷新，避免那条申请还留在列表里
       if (showRequests) await loadRequests()
     } catch (e: any) { toast(e?.message || '审核失败', 'error') }
     finally { setReviewing(false) }
   }
 
-  /**
-   * 扫码归还结算：扫描车辆二维码后，若车辆不在租（无当前订单）提示「订单不存在」；
-   * 若在租，则按二维码返回的当前订单号在待结算列表中自动匹配并写入结算表单（自动选定待结算订单）。
-   */
   const handleScanPick = (detail: any) => {
     setShowScan(false)
     if (!detail?.currentOrder) {
@@ -460,7 +327,6 @@ export default function Settlements() {
     setErrors({ ...errors, orderId: '' })
   }
 
-  /** 打开验车记录弹窗：先拉该订单已登记的快照 */
   const openHandover = async (s: any) => {
     setHandover({ orderId: s.orderId, orderNo: s.rentalOrder?.orderNo || `#${s.orderId}` })
     setHoForm({ phase: '还车', battery: '', note: '', photos: [] })
@@ -479,7 +345,6 @@ export default function Settlements() {
     }
   }
 
-  /** 上传验车照片：先压缩再落盘拿 URL，最后随快照一起提交（每阶段最多 3 张） */
   const uploadHoPhoto = async (file: File | undefined | null, target: 'settle' | 'modal') => {
     if (!file) return
     if ((target === 'settle' ? form.hoPhotos : hoForm.photos).length >= 3) {
@@ -488,9 +353,7 @@ export default function Settlements() {
     }
     setHoUploading(true)
     try {
-      //先压到长边 1280：手机原图 3–8MB，压完通常 200KB 上下，验车看划痕足够
       const compressed = await compressImage(file)
-      //带上订单号与阶段，后端据此把文件名编成 Handover_订单_阶段_时间 并按年月分目录
       const res: any = await settleApi.uploadHandoverPhoto(
         compressed,
         target === 'settle' ? form.orderId : handover?.orderId,
@@ -507,7 +370,6 @@ export default function Settlements() {
     }
   }
 
-  /** 保存验车快照（弹窗里的补登/更新） */
   const saveHandover = async () => {
     if (!handover) return
     setHoSaving(true)
@@ -533,15 +395,10 @@ export default function Settlements() {
     const e: Record<string, string> = {}
     if (!form.orderId) e.orderId = '请选择需要归还结算的订单'
     if (form.damageFee < 0) e.damageFee = '损坏费不能为负数'
-    /**
-     * 收损坏费必须有车况依据：门店最吃亏的场景就是「钱收了、说不清哪坏了」，
-     * 顾客一闹只能退。要求前台写一句车况（划痕位置/损坏部位），照片建议拍但不必强制。
-     */
     if (form.damageFee > 0 && !form.conditionNote.trim())
       e.conditionNote = '收损坏费需写明车况（划痕位置 / 损坏部位），顾客质疑时这是唯一依据'
     if (form.batteryLevel !== '' && (Number(form.batteryLevel) < 0 || Number(form.batteryLevel) > 100))
       e.batteryLevel = '归还电量只能是 0~100 之间的整数'
-    // 应退金额（扣除损坏费后的实时净额）必须由前台当场确认去向；模拟支付/现金支付没有真实资金流
     if (previewNet > 0 && !form.refundConfirmed)
       e.refundConfirmed = '本单有应退金额，请先确认退款去向'
     setErrors(e)
@@ -557,11 +414,6 @@ export default function Settlements() {
     if (!ok) return
 
     try {
-      /**
-       * 先把「还车验车」落库（电量 / 照片 / 车况），再走结算。
-       * 顺序不能反：结算一提交订单就变「已完结」，之后再补登记等于事后编证据；
-       * 快照失败不阻断结算（钱的事优先），但必须当场告诉前台证据没留下。
-       */
       try {
         await settleApi.saveHandover({
           orderId: form.orderId,
@@ -574,25 +426,16 @@ export default function Settlements() {
         toast('还车验车快照未保存：' + (err?.message || '未知错误'), 'warning')
       }
 
-      // 结算 = 核算 + 调支付通道原路退款，慢的是后者；期间显示环形进度并锁住弹窗
       setSettling(true)
       setSettleSec(0)
       const t0 = Date.now()
       const tick = window.setInterval(() => setSettleSec(Math.round((Date.now() - t0) / 1000)), 1000)
       try {
         const res: any = await settleApi.settle(form)
-        // 后端会区分「已原路退回」与「仅账面登记、需线下退现金」，直接把原话给前台看，
-        // 不能再用一句固定的"押金已退还"掩盖差异。
         toast(res?.message || '结算完成', 'success')
         setShowModal(false)
         await load()
         await loadBills(true)
-        /**
-         * 只要这次结算产生补缴（逾期费/损坏费超出押金），**立刻**把收款窗顶到前台，
-         * 四种收款方式直接摆在面前——逾期了还让前台自己去别处找收款入口，
-         * 就是上一版被吐槽"退出后找不到入口"的根源。
-         * 关掉也没关系：「待收款 N 笔」入口会一直留着，直到这笔钱收清。
-         */
         if (res?.data?.needCollect) {
           setCollect({ settleId: res.data.settleId, amount: Number(res.data.supplementAmount) || 0 })
         }
@@ -610,7 +453,6 @@ export default function Settlements() {
     } catch (e: any) { toast(e?.message || '获取小票失败', 'error') }
   }
 
-  /** 催缴：给顾客重新推送补缴提醒（顾客端消息中心立刻变未读） */
   const handleRemind = async (s: any) => {
     setReminding(s.settleId)
     try {
@@ -625,8 +467,8 @@ export default function Settlements() {
 
   return (
     <div className="card">
-      {/* 标题行：标题 + 计数 + 右侧动作按钮（同一行靠右、不换行）。
-          窄屏/空间不足时按钮文字自动退化为图标（见 .settle-card-title 的容器查询）。 */}
+      {
+}
       <div className="card-title settle-card-title">
         <span className="settle-title-main">
           <Icon name="settlements" size={18} chip />归还结算
@@ -652,12 +494,8 @@ export default function Settlements() {
         )}
       </div>
 
-      {/*
-        待收款入口：**存在当且仅当有补缴未收清**。
-        数据来自后端「只返回未收清」的账单接口，列表空则整块不渲染——
-        所以这里不存在"该显示却没显示 / 早收清了还挂着"的情况。
-        这也是关掉收款弹窗后仍能找到入口的地方。
-      */}
+      {
+}
       {canOperate && bills.length > 0 && (
         <div className="collect-bar">
           <span className="collect-bar-icon"><Icon name="bell" size={15} color="#fff" /></span>
@@ -673,8 +511,8 @@ export default function Settlements() {
         </div>
       )}
 
-      {/* 待处理计数带：把原来单独一行的「待结算订单 N 笔」文字提示，整合为与
-          「到期未还 / 还车申请待审」并列的一组数字，信息更集中、一眼可见。 */}
+      {
+}
       {canOperate && orders.length > 0 && (
         <div className="settle-pending-band">
           <div className="settle-pending-stat is-active">
@@ -692,10 +530,9 @@ export default function Settlements() {
         </div>
       )}
 
-      {/* 次区：历史结算记录流水 */}
-      {/* 结算记录是对账的主要凭据，条数会越攒越多。原来既不能搜也不能按日期圈，
-          月底对账只能在长表里用眼睛找。这里做成本地筛选（后端接口一次返回全量），
-          不改变数据来源，纯前端过滤，输入即生效。 */}
+      {}
+      {
+}
       <div className="settle-filter-bar">
         <div className="settle-filter-inputs">
           <Icon name="search" size={15} className="settle-filter-icon" />
@@ -728,8 +565,8 @@ export default function Settlements() {
         <table className="data-table settlements-table">
           <thead>
             <tr>
-              {/* 1366px 内容区只有 1052px，10 列放不下：结算单号是内部流水号，先收起；
-                  金额与结算时间必须保留，手机卡片模式会自动还原这一格。 */}
+              {
+}
               <th className="col-hide-xl">结算单号</th><th>订单号</th>
               <SortTh label="实际租金" active={sortBy === 'actualRent'} dir={sortDir} onClick={() => toggleSort('actualRent')} className="num" />
               <SortTh label="逾期费" active={sortBy === 'overdueFee'} dir={sortDir} onClick={() => toggleSort('overdueFee')} className="num" />
@@ -741,7 +578,7 @@ export default function Settlements() {
             </tr>
           </thead>
           <tbody>
-            {/* 首次加载用占位行顶住高度，避免表头下的内容突然出现造成跳动 */}
+            {}
             {loading && list.length === 0 && <SkeletonRows cols={10} rows={6} />}
             {filteredList.map(s => (
               <tr key={s.settleId}>
@@ -770,18 +607,15 @@ export default function Settlements() {
                   <span className="settle-remark-text">{s.remark || '—'}</span>
                 </td>
                 <td>
-                  {/* 操作列按钮放在同一个 flex 容器里：原来两个按钮靠 marginLeft 分隔，
-                      单元格一宽就被拉开一大截，看着像两件不相干的事。
+                  {
 
-                      「验车」对所有角色开放：这张单的损坏费凭什么收，就看这单的取车/还车快照，
-                      管理员核账、财务核赔都需要看；只有前进台能在里面补登取车快照。
-                      小票 / 收款 / 催缴是柜台动作，受 canOperate 控制——只读角色这里不出现按钮。 */}
+}
                   <div className="row-actions">
                     <button className="btn-sm btn-sm-default" onClick={() => openHandover(s)}>验车</button>
                     {canOperate && (
                       <button className="btn-sm btn-sm-default" onClick={() => handlePrint(s.settleId)}>小票</button>
                     )}
-                    {/* 收款 / 催缴只在「有补缴且没收清」时出现——与顶部入口同一条件，收清了自动消失 */}
+                    {}
                     {canOperate && s.supplementAmount > 0 && !s.supplementCollected && (
                       <>
                         <button
@@ -824,7 +658,7 @@ export default function Settlements() {
         </div>
       )}
 
-      {/* 分页：记录由后端按区间 + 关键词裁好再下发，翻页即重新查询（不再一次拉全量） */}
+      {}
       {total > 0 && (
         <Pagination
           total={total}
@@ -835,7 +669,7 @@ export default function Settlements() {
         />
       )}
 
-      {/* 还车申请单汇总表：在租订单的申请一览，审核入口在行内 */}
+      {}
       {showRequests && (
         <div className="modal-overlay" onClick={() => setShowRequests(false)}>
           <div className="modal modal-lg" onClick={e => e.stopPropagation()}>
@@ -888,14 +722,14 @@ export default function Settlements() {
               <div className="field-hint" style={{ marginTop: 12 }}>
                 <Icon name="info" size={14} />只列仍在租订单的还车申请；订单结算后申请会一并关闭，不再留在这里等审核。
               </div>
-              {/* 还车预登记：顾客自己填的到店时间/里程/电量，门店据此提前备车，不等于正式还车申请 */}
+              {}
               <div style={{ marginTop: 16 }}><ReturnRequestPanel /></div>
             </div>
           </div>
         </div>
       )}
 
-      {/* 还车申请单详情：从汇总表点「审核」进入，展示订单/租期信息并完成审核 */}
+      {}
       {reviewOrder && (
         <div className="modal-overlay" onClick={() => setReviewOrder(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
@@ -1032,11 +866,8 @@ export default function Settlements() {
                   </button>
                 </div>
                 {errors.orderId && <div className="field-error">{errors.orderId}</div>}
-                {/*
-                  顾客已提交还车申请、前台却直接从下拉里选单结算——这条路径是允许的
-                  （前台往往已经线下收车了），但必须当场说清后果：结算会同时把那份申请单
-                  关掉，不能结算完再回头去「还车申请单」里审核一个已经不存在的还车。
-                */}
+                {
+}
                 {settleTarget?.earlyReturnStatus === '待审核' && (
                   <div className="callout callout-warning" style={{ marginTop: 10 }}>
                     <Icon name="clock" size={16} chip />
@@ -1062,11 +893,8 @@ export default function Settlements() {
                   <div className="field-hint" style={{ marginTop: 6 }}>正在核算…</div>
                 ) : preview ? (
                   <>
-                    {/*
-                      无论是否逾期都把金额显示出来：原来的实现只在逾期时弹一段提示、
-                      不逾期只留一句规则说明，前台看不到「这笔到底收多少」，
-                      客户问起来也没有可指的凭据。
-                    */}
+                    {
+}
                     <div className={`settle-fee${preview.overdueFee > 0 ? ' is-overdue' : ''}`}>
                       <strong className="settle-fee-amount">¥{preview.overdueFee.toFixed(2)}</strong>
                       <span className="settle-fee-tag">
@@ -1078,7 +906,7 @@ export default function Settlements() {
                         ? `算式：${preview.overdueHours} 小时 × 小时租金 ¥${preview.hourlyRent.toFixed(2)} × 超时倍数 ${preview.multiplier}`
                         : '未逾期不收；已逾期的订单由系统按超出小时数 × 小时租金 × 超时倍数自动计收。'}
                     </div>
-                    {/* 计价依据必须露出：运营调价后，老订单仍按下单时快照结算，前台要能一眼说明「为什么不是现价」 */}
+                    {}
                     <div className="field-hint">
                       <Icon name="info" size={14} />
                       {preview.priceFromSnapshot
@@ -1129,8 +957,8 @@ export default function Settlements() {
                 </div>
               </div>
 
-              {/* 归还验车：电量 + 车况 + 现场照片。与损坏费同屏，是因为损坏费本来就是凭车况定的——
-                  证据和金额必须一起落库，分两步很容易只填了钱没留证（顾客一闹就退钱）。 */}
+              {
+}
               <div className="form-group">
                 <label>归还验车 <span className="field-hint-inline">电量 / 车况 / 照片（收损坏费必填车况）</span></label>
                 <div className="ho-inputs">
@@ -1182,9 +1010,8 @@ export default function Settlements() {
                 <div className="field-hint">照片会与本次结算单绑定，最多 3 张、单张 5MB 以内；顾客对损坏费有异议时可当场调出。</div>
               </div>
 
-              {/* 订单快照：只放「约定的时间事实」。
-                  预收租金、押金交给下面的结算实算区显示——同一笔钱在一屏里出现两次，
-                  前台报数时反而要停下来分辨哪个才是当前口径。 */}
+              {
+}
               {settleTarget && (
                 <div className="settle-snap">
                   <div className="settle-snap-head">
@@ -1201,21 +1028,18 @@ export default function Settlements() {
                 </div>
               )}
 
-              {/*
-                本次结算预估：与逾期费同源（同一接口），金额只随损坏费变化，故明确标注为预估值。
-                把「实际租金 / 逾期费 / 租金合计」三行并排，是为了让前台能当着顾客的面把账算清——
-                逾期费不是与租金无关的附加费，而是超时段落的租金，二者之和才是这笔单子的租金。
-              */}
+              {
+}
             {preview && (
               <>
-                {/* 逾期费只在上面那个大号块里显示一次，这里不再重复列，避免同一笔钱出现两行 */}
+                {}
                 <div className="settle-summary">
                   <div><span>约定内计费</span><strong>{preview.actualHours} 小时</strong></div>
                   <div><span>实际租金</span><strong>¥{preview.actualRent.toFixed(2)}</strong></div>
                   <div><span>租金合计</span><strong>¥{preview.rentTotal.toFixed(2)}</strong></div>
                   <div><span>预收租金（预估）</span><strong>¥{preview.prepaidRent.toFixed(2)}</strong></div>
                   <div>
-                    {/* 差额直接用后端的 rentDiff（正 = 应退、负 = 应补），不在前端二次算，免得两处口径漂移 */}
+                    {}
                     <span>预收与实际差额</span>
                     <strong className={preview.rentDiff < 0 ? 'text-danger' : 'text-success'}>
                       {preview.rentDiff >= 0 ? '+' : '-'}
@@ -1224,7 +1048,7 @@ export default function Settlements() {
                   </div>
                   <div><span>押金</span><strong>¥{preview.deposit.toFixed(2)}</strong></div>
                   <div>
-                    {/* 试算净额再减当前填写的损坏费 = 实时净额；负数即需补缴 */}
+                    {}
                     <span>{previewNet >= 0 ? '预计退还' : '预计补缴'}</span>
                     <strong>¥{Math.abs(previewNet).toFixed(2)}</strong>
                   </div>
@@ -1236,9 +1060,8 @@ export default function Settlements() {
                 </div>
               </>
             )}
-              {/* 补缴收款方式：仅当核算出需顾客补缴时出现。
-                  四种方式与收款弹窗完全一致——结算时选哪个，结算完弹窗里就默认落在哪个，
-                  前台不必在"结算表单"和"收款台"之间重新理解一遍渠道名。 */}
+              {
+}
               {preview && previewNet < 0 && (
                 <div className="form-group">
                   <label>补缴收款方式</label>
@@ -1289,8 +1112,8 @@ export default function Settlements() {
               </button>
             </div>
 
-            {/* 结算进行中：环形进度 + 已用时。圈是纯 CSS 的，不给进度百分比——
-                后端是一次同步调用，拿不到真实的阶段进度，假装百分比反而误导人。 */}
+            {
+}
             {settling && (
               <div className="settle-busy" role="status" aria-live="polite">
                 <div className="settle-busy-card">
@@ -1317,7 +1140,7 @@ export default function Settlements() {
         />
       )}
 
-      {/* 扫码选择待结算订单：扫码枪/摄像头扫车辆二维码，自动匹配并写入结算表单 */}
+      {}
       {showScan && (
         <VehicleQrLookup
           onClose={() => setShowScan(false)}
@@ -1326,7 +1149,7 @@ export default function Settlements() {
         />
       )}
 
-      {/* 待收款账单汇总：从顶部入口打开，一张表看完所有欠费单，行内直接收款/催缴 */}
+      {}
       {showBills && (
         <div className="modal-overlay" onClick={() => setShowBills(false)}>
           <div className="modal modal-lg" onClick={e => e.stopPropagation()}>
@@ -1412,7 +1235,7 @@ export default function Settlements() {
         </div>
       )}
 
-      {/* 验车记录：一张单的损坏费凭什么收，就看这两条快照（取车 / 还车） */}
+      {}
       {handover && (
         <div className="modal-overlay" onClick={() => setHandover(null)}>
           <div className="modal modal-lg" ref={handoverModalRef} role="dialog" aria-modal="true" aria-labelledby="handover-title" onClick={e => e.stopPropagation()}>
@@ -1552,7 +1375,7 @@ export default function Settlements() {
         </div>
       )}
 
-      {/* 补缴收款台：结算完自动弹出，也可从入口/表格行再次打开 */}
+      {}
       {collect && (
         <SupplementCollectModal
           settleId={collect.settleId}

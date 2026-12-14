@@ -5,10 +5,6 @@ using ERental.Services;
 
 namespace ERental.Models;
 
-/// <summary>
-/// 预防性保养计划：按天数或里程触发。计划只负责「什么时候该保养」，
-/// 真正的工单仍走 MaintenanceOrder，避免出现第二套维保流程。
-/// </summary>
 [Table("maintenance_plan")]
 public class MaintenancePlan
 {
@@ -44,7 +40,6 @@ public class MaintenancePlan
     [Column("last_mileage")]
     public int LastMileage { get; private set; }
 
-    ///<summary>当前里程（门店手工维护），用于按里程判断是否到期</summary>
     [Column("current_mileage")]
     public int CurrentMileage { get; private set; }
 
@@ -109,7 +104,6 @@ public class MaintenancePlan
         RecalculateDue();
     }
 
-    /// <summary>按当前规则重算下次到期时间；按里程的计划没有日期，返回 null，由前端按里程差判断。</summary>
     public void RecalculateDue()
     {
         NextDueTime = TriggerType == TriggerDays

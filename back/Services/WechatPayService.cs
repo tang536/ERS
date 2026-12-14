@@ -8,7 +8,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-///<summary>微信支付 APIv3 收单服务（正式通道）：H5 下单、订单查询、异步回调验签与解密入账</summary>
 public class WechatPayService(AppDbContext db, PayConfigService payConfig, AlipayService alipay, PayNotifyDeduplicator dedup, IHttpClientFactory httpFactory, ILogger<WechatPayService> logger)
 {
     private readonly AppDbContext _db = db;
@@ -18,49 +17,33 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
     private readonly IHttpClientFactory _httpFactory = httpFactory;
     private readonly ILogger<WechatPayService> _logger = logger;
 
-    ///<summary>微信支付 APIv3 默认网关</summary>
     private const string DefaultGateway = "https://api.mch.weixin.qq.com";
 
-    //── APIv3 报文字段名 ──
     private const string WxParamOutTradeNo = "out_trade_no";
     private const string WxParamAmount = "amount";
     private const string WxParamTotal = "total";
 
-    ///<summary>APIv3 请求签名所在的请求头</summary>
     private const string AuthorizationHeader = "Authorization";
 
-    //── APIv3 回调签名头 ──
-    //官方名称是 Wechatpay-（不是 Wechat-）：少写 "pay" 会让真回调取不到签名头而全部验签失败。
-    //控制器与验签逻辑共用这组常量，避免两处各写一份字符串再各错一次。
-    ///<summary>回调时间戳头</summary>
     public const string HeaderTimestamp = "Wechatpay-Timestamp";
 
-    ///<summary>回调随机串头</summary>
     public const string HeaderNonce = "Wechatpay-Nonce";
 
-    ///<summary>回调签名头</summary>
     public const string HeaderSignature = "Wechatpay-Signature";
 
-    ///<summary>回调平台证书/公钥序列号头</summary>
     public const string HeaderSerial = "Wechatpay-Serial";
 
-    ///<summary>验签所需的全部回调请求头</summary>
     public static readonly IReadOnlyList<string> NotifyHeaders = [HeaderTimestamp, HeaderNonce, HeaderSignature, HeaderSerial];
 
-    ///<summary>一次微信支付调用所需的运行参数（由配置解析而来）</summary>
     public sealed record WechatRuntime(string AppId, string MchId, string ApiV3Key, string CertSerial, string PrivateKey, string NotifyUrl, string Gateway, string PayMode, bool Enabled)
     {
-        ///<summary>五项必填凭证是否齐全</summary>
         public bool CredentialsComplete => !string.IsNullOrWhiteSpace(AppId) && !string.IsNullOrWhiteSpace(MchId) && !string.IsNullOrWhiteSpace(ApiV3Key) && !string.IsNullOrWhiteSpace(CertSerial) && !string.IsNullOrWhiteSpace(PrivateKey);
 
-        ///<summary>查余额所需的最小凭证集：商户号+证书序列号+商户私钥</summary>
         public bool BalanceCredentialsComplete => !string.IsNullOrWhiteSpace(MchId) && !string.IsNullOrWhiteSpace(CertSerial) && !string.IsNullOrWhiteSpace(PrivateKey);
     }
 
-    ///<summary>一次下单的结果</summary>
     public sealed record WechatPayResult(string PayUrl, string QrCode, bool Real, string PayMode);
 
-    ///<summary>读取本通道凭证并判定是否可走真实通道</summary>
     public async Task<(WechatRuntime Rt, bool Real)> ResolveAsync()
     {
         var raw = await _payConfig.GetRawAsync();
@@ -81,7 +64,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         return (rt, enabled && rt.CredentialsComplete);
     }
 
-    ///<summary>创建支付：凭证齐全</summary>
     public async Task<WechatPayResult> CreatePayAsync(string orderNo, string subject, decimal amount, string returnUrl)
     {
         var (rt, real) = await ResolveAsync();
@@ -91,13 +73,11 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             return new WechatPayResult(_alipay.BuildMockUrl(orderNo, amount, subject, "微信"), "", false, rt.PayMode);
         }
 
-        //金额单位：微信用分（整数），支付宝用元
         var totalFen = (int)Math.Round(amount * 100m, MidpointRounding.AwayFromZero);
 
         return rt.PayMode == PayConfigService.WechatPayModeNative ? await CreateNativeAsync(rt, orderNo, subject, totalFen) : await CreateH5Async(rt, orderNo, subject, totalFen, returnUrl);
     }
 
-    ///<summary>Native 下单：返回 code_url</summary>
     private async Task<WechatPayResult> CreateNativeAsync(WechatRuntime rt, string orderNo, string subject, int totalFen)
     {
         var body = JsonSerializer.Serialize(new Dictionary<string, object?>
@@ -111,7 +91,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         });
 
         var url = $"{rt.Gateway.TrimEnd('/')}/v3/pay/transactions/native";
-        //operation 传具体动作：网关拒绝时日志能直接看出走的是扫码还是 H5，省得靠上下文猜
         var respBody = await PostSignedAsync(rt, url, body, "扫码下单");
 
         string? codeUrl = null;
@@ -128,7 +107,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
 
         if (string.IsNullOrWhiteSpace(codeUrl))
         {
-            //只回类型不回响应体：响应体可能回显报文片段，不能进日志/异常消息
             throw new BusinessException("微信扫码下单未返回二维码内容，请检查商户凭证、网关配置与 Native 支付权限");
         }
 
@@ -136,7 +114,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         return new WechatPayResult("", codeUrl, true, PayConfigService.WechatPayModeNative);
     }
 
-    ///<summary>H5 下单：返回可跳转的收银台地址（h5_url 追加 redirect_url）</summary>
     private async Task<WechatPayResult> CreateH5Async(WechatRuntime rt, string orderNo, string subject, int totalFen, string returnUrl)
     {
         var body = JsonSerializer.Serialize(new Dictionary<string, object?>
@@ -149,7 +126,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             [WxParamAmount] = new Dictionary<string, object?> { [WxParamTotal] = totalFen, ["currency"] = "CNY" },
             ["scene_info"] = new Dictionary<string, object?>
             {
-                //H5 支付必填：用户发起支付的终端 IP+场景类型
                 ["payer_client_ip"] = ClientIp(),
                 ["h5_info"] = new Dictionary<string, object?> { ["type"] = "Wap" }
             }
@@ -171,21 +147,17 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
 
         if (string.IsNullOrWhiteSpace(h5Url))
         {
-            //只回类型不回响应体：响应体可能回显报文片段，不能进日志/异常消息
             throw new BusinessException("微信下单未返回收银台地址，请检查商户凭证与网关配置");
         }
 
-        //redirect_url：用户在微信侧完成/关闭支付后点「返回商家」落回的前端页（需 URL 编码）
         var sep = h5Url.Contains('?') ? "&" : "?";
         var payUrl = $"{h5Url}{sep}redirect_url={Uri.EscapeDataString(returnUrl)}";
         _logger.LogInformation("已为订单 {OrderNo} 生成微信 H5 收银台链接（金额 {Amount}）", orderNo, totalFen / 100m);
         return new WechatPayResult(payUrl, "", true, PayConfigService.WechatPayModeH5);
     }
 
-    ///<summary>主动查询微信订单状态（前端轮询兜底，与支付宝查单同思路）</summary>
     public async Task<string> QueryTradeStatusAsync(string orderNo)
     {
-        //orderNo 可能是租赁订单号，也可能是补缴单 out_trade_no（SP- 前缀）
         var isSupplement = orderNo.StartsWith("SP-");
         var order = isSupplement ? null : await _db.RentalOrders.FirstOrDefaultAsync(o => o.OrderNo == orderNo);
         var suppl = isSupplement ? await _db.PaymentRecords.FirstOrDefaultAsync(p => p.OutTradeNo == orderNo) : null;
@@ -194,7 +166,7 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         var localStatus = isSupplement ? suppl!.PayStatus : order!.OrderStatus;
 
         var (rt, real) = await ResolveAsync();
-        if (!real) return localStatus;//模拟模式：本地状态即真相
+        if (!real) return localStatus;
 
         string tradeState, transactionId; int totalFen;
         try
@@ -219,15 +191,12 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             _logger.LogInformation("微信查单兜底入账 {OrderNo}：{Result}（{Message}）", orderNo, ok ? "成功" : "拒绝", msg);
             return ok ? "已支付" : localStatus;
         }
-        //其余状态（NOTPAY/USERPAYING/未知）都以本地状态为准，无需再分支
         return tradeState == "CLOSED" ? "已关闭" : localStatus;
     }
 
-    ///<summary>查询微信支付商户账户余额（管理员看板「支付账户余额」用）</summary>
     public async Task<(bool Ok, decimal? Available, decimal? Pending, string? Error)> QueryBalanceAsync()
     {
         var (rt, _) = await ResolveAsync();
-        //余额只认「商户号+证书序列号+私钥」这三项（见 BalanceCredentialsComplete）
         if (!rt.BalanceCredentialsComplete) return (false, null, null, "微信支付余额查询凭证不完整（商户号 / 证书序列号 / 商户私钥）");
         if (!rt.Enabled) return (false, null, null, "微信支付开关未启用");
 
@@ -242,7 +211,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         return (false, null, null, lastError ?? "微信余额查询失败");
     }
 
-    ///<summary>查询指定账户类型（BASIC 基本户/OPERATION 运营户）的余额</summary>
     private async Task<(bool Ok, decimal? Available, decimal? Pending, string? Error)> QueryBalanceOfAsync(WechatRuntime rt, string accountType)
     {
         var url = $"{rt.Gateway.TrimEnd('/')}/v3/merchant/fund/balance/{accountType}";
@@ -255,7 +223,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
 
             var resp = await http.GetAsync(url);
             var body = await resp.Content.ReadAsStringAsync();
-            //403/404 多为此商户未开通该账户类型的资金流，属正常业务限制，换下一级再试
             if (!resp.IsSuccessStatusCode)
                 return (false, null, null, $"{accountType} 账户返回 HTTP {(int)resp.StatusCode}{ReadWechatErrorCode(body)}");
 
@@ -274,7 +241,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         }
     }
 
-    ///<summary>从微信错误响应里取 code（如 NO_AUTH），取不到回空串</summary>
     private static string ReadWechatErrorCode(string body)
     {
         try
@@ -288,12 +254,10 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         }
         catch
         {
-            //非 JSON（网关 HTML 错误页）时忽略，状态码已足够定位
         }
         return "";
     }
 
-    ///<summary>微信支付接线自检：向网关发一次最小查询（假订单号），判断签名/证书是否配对</summary>
     public async Task<ChannelSelfCheckDto> SelfCheckAsync()
     {
         var (rt, _) = await ResolveAsync();
@@ -320,11 +284,9 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             return dto;
         }
 
-        //顺手把私钥格式算出来，方便管理员核对粘贴的是不是完整 PEM
         try { dto.KeyFormat = AlipaySigner.DetectPrivateKeyFormat(rt.PrivateKey); }
         catch { dto.KeyFormat = "无法解析（私钥可能不完整）"; }
 
-        //用一个必然不存在的订单号发查询：签名通过则网关会回「订单不存在」，这证明签名被接受
         var outTradeNo = "__SELFCHECK__";
         var url = $"{rt.Gateway.TrimEnd('/')}/v3/pay/transactions/out-trade-no/{Uri.EscapeDataString(outTradeNo)}?mchid={Uri.EscapeDataString(rt.MchId)}";
         try
@@ -335,11 +297,9 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             http.Timeout = TimeSpan.FromSeconds(15);
             var resp = await http.GetAsync(url);
             var body = await resp.Content.ReadAsStringAsync();
-            //先脱敏（清掉私钥/APIv3 密钥字面值）再截断
             dto.RawResponse = SecretMasker.Truncate(SecretMasker.Scrub(body, rt.PrivateKey, rt.ApiV3Key), 800);
 
             var status = (int)resp.StatusCode;
-            //401=鉴权/验签失败（SIGN_ERROR）
             if (status == 401 || body.Contains("SIGN_ERROR") || body.Contains("签名错误") || body.Contains("验签失败"))
             {
                 dto.SignatureAccepted = false;
@@ -354,20 +314,17 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         }
         catch (Exception ex)
         {
-            //只回异常类型：HttpRequestException 的 Message 可能带完整网关 URL
             _logger.LogWarning(ex, "微信自检请求异常：{ExType}", ex.GetType().Name);
             dto.Message = ex is TaskCanceledException or OperationCanceledException ? "自检请求超时：网关在 15 秒内未响应，请检查网络或网关地址。" : $"自检请求异常（{ex.GetType().Name}），请检查网络与网关地址是否正确。";
             return dto;
         }
     }
 
-    ///<summary>处理微信异步回调：验签（微信支付公钥）→ AES-256-GCM 解密 resource</summary>
     public async Task<(bool Ok, string Message)> HandleNotifyAsync(IDictionary<string, string> headers, string body)
     {
         var (rt, real) = await ResolveAsync();
         if (!real) return (false, "微信支付未配置凭证，不接受回调。");
 
-        //① 验签：待签串=时间戳\n随机串\n报文体\n，用「微信支付公钥」验 RSA-SHA256
         var platformKey = _payConfig.Secret(PayConfigService.KeyWechatPlatformKey, (await _payConfig.GetRawAsync()).TryGetValue(PayConfigService.KeyWechatPlatformKey, out var pk) ? pk.Trim() : "");
         if (string.IsNullOrWhiteSpace(platformKey)) return (false, "未配置微信支付公钥，无法验签回调。");
 
@@ -382,7 +339,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             return (false, "回调验签失败。");
         }
 
-        //①a 时效校验：Wechatpay-Timestamp 必须是 ±5 分钟内的 Unix 秒
         if (!long.TryParse(ts, NumberStyles.None, CultureInfo.InvariantCulture, out var tsSeconds))
         {
             _logger.LogWarning("微信回调缺少合法 Wechatpay-Timestamp，已拒绝（serial {Serial}）", serial);
@@ -394,7 +350,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             return (false, "回调已过期，拒绝处理。");
         }
 
-        //①b 重放防护：5 分钟窗口内「完全相同的报文」只放行一次（pay_notify_log 唯一键，多实例共享）
         var replayKey = PayNotifyDeduplicator.BuildKey("wechat", ts, nonce, serial, sign, body);
         if (!await _dedup.TryRegisterAsync("wechat", null, replayKey))
         {
@@ -402,11 +357,9 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             return (true, "重复通知已忽略。");
         }
 
-        //② 解密 resource：AES-256-GCM，密钥=APIv3 密钥
         var (parsed, error, outTradeNo, tradeNo, tradeState, totalFen) = DecryptNotifyResource(rt, body);
         if (!parsed) return (false, error);
 
-        //③ 入账
         return await _alipay.ApplyTradeResultAsync(new Dictionary<string, string>
         {
             [WxParamOutTradeNo] = outTradeNo,
@@ -416,7 +369,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         }, "微信");
     }
 
-    ///<summary>解密回调报文里的 resource 并取出业务字段（失败时回错误文案，不抛异常）</summary>
     private (bool Ok, string Error, string OutTradeNo, string TradeNo, string TradeState, int TotalFen) DecryptNotifyResource(WechatRuntime rt, string body)
     {
         try
@@ -447,7 +399,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         }
     }
 
-    ///<summary>微信退款（APIv3 POST /v3/refund/domestic/refunds）</summary>
     public async Task<(bool Ok, string Message)> RefundAsync(string outTradeNo, string outRefundNo, decimal amount, decimal totalAmount, string? reason = null)
     {
         if (string.IsNullOrWhiteSpace(outTradeNo)) return (false, "缺少微信支付订单号，无法原路退款；请到微信商户平台按订单号手工退款。");
@@ -462,7 +413,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
 
         var payload = new Dictionary<string, object?>
         {
-            //只传 out_trade_no：与 transaction_id 二选一，同时传会被网关拒绝
             [WxParamOutTradeNo] = outTradeNo,
             ["out_refund_no"] = outRefundNo,
             ["reason"] = string.IsNullOrWhiteSpace(reason) ? null : SecretMasker.Truncate(reason.Trim(), 80),
@@ -482,7 +432,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         }
         catch (Exception ex)
         {
-            //异常消息已由 PostSignedAsync 泛化（不回显报文），这里只补一句可操作提示
             _logger.LogWarning(ex, "微信退款失败：{Message}", ex.Message);
             return (false, ex.Message);
         }
@@ -497,7 +446,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
             return status switch
             {
                 "SUCCESS" => (true, $"微信退款成功（退款单 {refundId}）"),
-                //PROCESSING：微信已受理、银行侧在途，钱最终会到账，按成功处理
                 "PROCESSING" => (true, $"微信退款已受理，资金在途（退款单 {refundId}）"),
                 "CLOSED" => (false, "微信退款被关闭：原订单状态或退款金额不满足退款条件，请到商户平台核实。"),
                 "ABNORMAL" => (false, "微信退款异常：请到微信商户平台查看该退款单的处理结果。"),
@@ -510,7 +458,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         }
     }
 
-    ///<summary>查询微信订单原始结果（HTTP/解析异常向上抛）</summary>
     private async Task<(string TradeState, string TransactionId, int TotalFen)> QueryRawAsync(WechatRuntime rt, string outTradeNo)
     {
         var url = $"{rt.Gateway.TrimEnd('/')}/v3/pay/transactions/out-trade-no/{Uri.EscapeDataString(outTradeNo)}?mchid={Uri.EscapeDataString(rt.MchId)}";
@@ -529,7 +476,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         return (G("trade_state"), G("transaction_id"), totalFen);
     }
 
-    ///<summary>构造 APIv3 请求签名（Authorization 头）</summary>
     private static string BuildAuthorization(WechatRuntime rt, string method, string url, string body)
     {
         var timestamp = DateTimeOffset.Now.ToUnixTimeSeconds().ToString();
@@ -539,7 +485,6 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         return $"WECHATPAY2-SHA256-RSA2048 mchid=\"{rt.MchId}\",nonce_str=\"{nonce}\"," + $"timestamp=\"{timestamp}\",serial_no=\"{rt.CertSerial}\",signature=\"{signature}\"";
     }
 
-    ///<summary>带签名头发起 POST，返回响应体</summary>
     private async Task<string> PostSignedAsync(WechatRuntime rt, string url, string body, string operation = "下单")
     {
         var http = _httpFactory.CreateClient();
@@ -552,20 +497,17 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         var respBody = await resp.Content.ReadAsStringAsync();
         if (!resp.IsSuccessStatusCode)
         {
-            //响应体可能回显报文片段，不进日志与异常消息，只记状态码
             _logger.LogWarning("微信{Operation}失败：HTTP {Status}", operation, (int)resp.StatusCode);
             throw new BusinessException($"微信{operation}被网关拒绝（HTTP {(int)resp.StatusCode}），请核对商户凭证");
         }
         return respBody;
     }
 
-    ///<summary>AES-256-GCM 解密微信回调 resource（密钥=APIv3 密钥 32 字节）</summary>
     private static byte[] AesGcmDecrypt(string apiV3Key, string nonce, string associatedData, string cipherBase64)
     {
         var key = Encoding.UTF8.GetBytes(apiV3Key);
         if (key.Length != 32) throw new CryptographicException("APIv3 密钥长度须为 32 字节");
         var cipher = Convert.FromBase64String(cipherBase64);
-        //密文末 16 字节是 GCM 认证标签，需从密文中拆出（.NET 的 AesGcm 要求分开传）
         const int tagLen = 16;
         var data = cipher[..^tagLen];
         var tag = cipher[^tagLen..];
@@ -576,6 +518,5 @@ public class WechatPayService(AppDbContext db, PayConfigService payConfig, Alipa
         return plain;
     }
 
-    ///<summary>发起支付请求的客户端 IP</summary>
     private static string ClientIp() => System.Net.Dns.GetHostEntry(System.Net.Dns.GetHostName()).AddressList.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.ToString() ?? "127.0.0.1";
 }

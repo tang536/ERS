@@ -8,10 +8,6 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace ERental.Controllers;
 
-/// <summary>
-/// 运营中心：一个入口承载待办、金额审批、电子发票、预防保养和合同存证。
-/// 页面不拆成多个菜单，接口仍按业务动作分别授权。
-/// </summary>
 [ApiController]
 [Route("api/ops")]
 [Authorize(Policy = Policies.AnyStaff)]
@@ -20,12 +16,9 @@ public class OpsCenterController(OpsCenterService svc) : ControllerBase
     private readonly OpsCenterService _svc = svc;
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>统一待办：超时未付、逾期、补缴、审批、维保、低库存、待开票</summary>
     [HttpGet("tasks")]
     public async Task<IActionResult> Tasks()
         => Ok(new ApiResponse<OpsTaskSummaryDto> { Data = await _svc.GetTasksAsync() });
-
-    // ── 审批 ──────────────────────────────────────────────
 
     [HttpGet("approvals")]
     public async Task<IActionResult> Approvals([FromQuery] string? status)
@@ -60,8 +53,6 @@ public class OpsCenterController(OpsCenterService svc) : ControllerBase
             return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false });
         }
     }
-
-    // ── 发票 ──────────────────────────────────────────────
 
     [HttpGet("invoices")]
     public async Task<IActionResult> Invoices([FromQuery] string? status)
@@ -127,8 +118,6 @@ public class OpsCenterController(OpsCenterService svc) : ControllerBase
         }
     }
 
-    // ── 预防保养 ──────────────────────────────────────────
-
     [HttpGet("plans")]
     public async Task<IActionResult> Plans()
         => Ok(new ApiResponse<List<MaintenancePlanDto>> { Data = await _svc.ListPlansAsync() });
@@ -193,8 +182,6 @@ public class OpsCenterController(OpsCenterService svc) : ControllerBase
         }
     }
 
-    // ── 合同存证 ──────────────────────────────────────────
-
     [HttpGet("contracts")]
     public async Task<IActionResult> Contracts([FromQuery] string? q)
         => Ok(new ApiResponse<List<ContractEvidenceDto>> { Data = await _svc.ListContractsAsync(q) });
@@ -213,4 +200,3 @@ public class OpsCenterController(OpsCenterService svc) : ControllerBase
         }
     }
 }
-

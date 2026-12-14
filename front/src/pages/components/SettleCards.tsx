@@ -5,10 +5,6 @@ import Icon from '@/components/Icon'
 import { money } from '@/utils/money'
 import { fmtDT } from '@/utils/datetime'
 
-/**
- * 结算单卡片：顾客「我的订单」与「归还结算单」页共用。
- * 补缴入口也收在这里，支付失败、生成补缴单的提示两页保持一致。
- */
 export function SettleCard({ settle }: { settle: any }) {
   const { toast } = useUI()
   const navigate = useNavigate()
@@ -65,7 +61,6 @@ export function SettleCard({ settle }: { settle: any }) {
   )
 }
 
-/** 未被结算单承载的待支付补缴单：点「去支付」直达补缴收银台 */
 export function OrphanSupplementCard({ supplement }: { supplement: any }) {
   const navigate = useNavigate()
   return (

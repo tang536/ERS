@@ -10,7 +10,6 @@ namespace ERental.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-//本控制器按动作分别授权：读接口允许财务只读，写接口仅前台（构造/修改订单是柜台职责）
 public class OrderController(OrderService svc, SettlementService settlement, OrderActivityService activity) : ControllerBase
 {
     private readonly OrderService _svc = svc;
@@ -20,15 +19,13 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
     private bool IsCustomer => User.IsInRole(AuthService.RoleCustomer);
     private int CurrentUserId => int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
-    ///<summary>订单列表（管理员/前台/财务可查全店；顾客仅返回本人订单）</summary>
     [HttpGet]
     [Authorize(Policy = Policies.OrderRead)]
-    public async Task<IActionResult> QueryOrderInfo(string? status, string? keyword, DateTime? dateFrom = null, DateTime? dateTo = null, string? sortBy = null, bool sortDesc = true, int page = 0, int pageSize = 0) //NOSONAR S107：8 个形参是 HTTP 查询契约，前端逐个传 query 参数，合并成值元组会打断 ASP.NET Core 模型绑定
+    public async Task<IActionResult> QueryOrderInfo(string? status, string? keyword, DateTime? dateFrom = null, DateTime? dateTo = null, string? sortBy = null, bool sortDesc = true, int page = 0, int pageSize = 0)
     {
         var customerId = IsCustomer ? CurrentUserId : (int?)null;
         if (pageSize > 0)
         {
-            //服务层已改成值元组入参，这里只是把同名的局部变量打包，查询含义与分页口径完全不变
             var (rows, total) = await _svc.GetPaged((status, keyword, customerId, dateFrom, dateTo, sortBy, sortDesc, page, pageSize));
             var (p, size, _, _) = Paging.Normalize(page, pageSize);
             return Ok(new ApiResponse<PagedResult<OrderDto>> { Data = new PagedResult<OrderDto>(rows, total, p, size) });
@@ -39,12 +36,10 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         });
     }
 
-    ///<summary>待还车订单（前台归还台）</summary>
     [HttpGet("wait-return")]
     [Authorize(Policy = Policies.AdminOrReception)]
     public Task<IActionResult> GetWaitReturnOrder(string? keyword, DateTime? dateFrom = null, DateTime? dateTo = null, string? sortBy = null, bool sortDesc = true, int page = 0, int pageSize = 0) => QueryOrderInfo("已支付", keyword, dateFrom, dateTo, sortBy, sortDesc, page, pageSize);
 
-    ///<summary>车辆可用日历：员工端按时间窗查看每台车的占用档期（最长 31 天）</summary>
     [HttpGet("calendar")]
     [Authorize(Policy = Policies.AnyStaff)]
     public async Task<IActionResult> GetVehicleCalendar(DateTime? from = null, DateTime? to = null, int? vehicleId = null)
@@ -59,7 +54,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         }
     }
 
-    ///<summary>订单时间线：顾客只能看自己的订单；员工按订单读权限查看</summary>
     [HttpGet("{id:int}/timeline")]
     [Authorize(Policy = Policies.OrderRead)]
     public async Task<IActionResult> GetOrderTimeline(int id)
@@ -82,7 +76,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
     {
         try
         {
-            //先判归属再取详情：详情 DTO 不携带 customerId，权限判断不依赖响应字段
             if (IsCustomer && await _svc.GetOwnerCustomerId(id) != CurrentUserId)
                 return StatusCode(403, new ApiResponse<object> { Code = 403, Message = "无权查看该订单", Success = false });
             return Ok(new ApiResponse<OrderDto> { Data = await _svc.GetById(id) });
@@ -90,7 +83,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>线下开单</summary>
     [HttpPost]
     [Authorize(Policy = Policies.ReceptionOnly)]
     public async Task<IActionResult> ConfirmOrderAndPay([FromBody] CreateOrderDto dto)
@@ -103,12 +95,10 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>柜台开单并当场收款</summary>
     [HttpPost("staff")]
     [Authorize(Policy = Policies.ReceptionOnly)]
     public Task<IActionResult> CreateStaffOrder([FromBody] CreateOrderDto dto) => ConfirmOrderAndPay(dto);
 
-    ///<summary>线上下单（仅顾客）：必须先完成实名认证</summary>
     [HttpPost("online")]
     [Authorize(Policy = Policies.CustomerOnly)]
     public async Task<IActionResult> CreateOnlineOrder([FromBody] OnlineOrderDto dto)
@@ -121,12 +111,10 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>线上可租车辆（仅顾客）：只返回空闲车辆的窄字段，不暴露经营数据</summary>
     [HttpGet("available-vehicles")]
     [Authorize(Policy = Policies.CustomerOnly)]
     public async Task<IActionResult> SelectCarAndLeaseTime() => Ok(new ApiResponse<List<RentableVehicleDto>> { Data = await _svc.GetRentableVehicles() });
 
-    ///<summary>线上试算：按所选车辆取价，折扣取本人会员等级</summary>
     [HttpGet("estimate")]
     [Authorize(Policy = Policies.CustomerOnly)]
     public async Task<IActionResult> GetOrderEstimate(DateTime leaseStart, DateTime leaseEnd, int? vehicleId)
@@ -135,7 +123,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>线下开单试算：前台为指定客户按其会员等级取折扣</summary>
     [HttpGet("staff-estimate")]
     [Authorize(Policy = Policies.AdminOrReception)]
     public async Task<IActionResult> StaffGetOrderEstimate(int customerId, DateTime leaseStart, DateTime leaseEnd, int? vehicleId)
@@ -152,7 +139,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>顾客自助取消自己的「待支付」订单，立即释放车辆</summary>
     [HttpPost("{id:int}/cancel-pending")]
     [Authorize(Policy = Policies.CustomerOnly)]
     public async Task<IActionResult> CancelPendingOrder(int id)
@@ -165,7 +151,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>顾客申请还车（无论是否到期）</summary>
     [HttpPost("{id:int}/early-return")]
     [Authorize(Policy = Policies.CustomerOnly)]
     public async Task<IActionResult> RequestEarlyReturn(int id)
@@ -178,7 +163,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>前台审核还车申请</summary>
     [HttpPost("{id:int}/early-return/review")]
     [Authorize(Policy = Policies.ReceptionOnly)]
     public async Task<IActionResult> ReviewEarlyReturn(int id, [FromBody] EarlyReturnReviewDto dto)
@@ -201,7 +185,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
                     Success = false
                 });
 
-            //审核通过后立即结算
             var opId = int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
             var result = await _settlement.Settle(new SettleOrderDto
             {
@@ -216,10 +199,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>
-    /// 确认取车（柜台交车）：订单「已支付」→「租赁中」，开始计费。
-    /// 后端硬性要求先有取车验车（整车照 + 电量），缺一项直接 400。
-    ///</summary>
     [HttpPost("{id:int}/pickup")]
     [Authorize(Policy = Policies.ReceptionOnly)]
     public async Task<IActionResult> PickupOrder(int id)
@@ -228,7 +207,6 @@ public class OrderController(OrderService svc, SettlementService settlement, Ord
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>订单到期预警：返回即将到期（默认3天内）和已逾期的在租订单，前台工作台置顶提醒</summary>
     [HttpGet("warnings")]
     [Authorize(Policy = Policies.AdminOrReception)]
     public async Task<IActionResult> GetOrderWarnings(int warnDays = 3) => Ok(new ApiResponse<OrderWarningListDto> { Data = await _svc.GetWarnings(warnDays) });

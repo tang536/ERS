@@ -16,18 +16,8 @@ type Challenge = {
 
 type Phase = 'loading' | 'idle' | 'checking' | 'success' | 'fail' | 'error'
 
-/** 滑块按钮宽度，必须与 CSS 中 .slider-knob 的 width 保持一致 */
 const KNOB = 46
 
-/**
- * 登录滑动拼图验证弹窗。
- *
- * 弹窗只在用户点「登录」且账号密码通过前端基础校验后打开，不再把验证码塞进登录表单：
- * 表单更干净，也让“先填完再验人机”的顺序更清楚。
- *
- * 拼图由服务端生成，前端拿到的只是背景图、拼图块和尺寸；拖动结束后提交横向偏移，
- * 服务端比对缺口位置并签发一次性票据。票据由父组件带进登录请求，前端无法伪造“通过”。
- */
 export default function SliderCaptchaModal({
   open,
   onClose,
@@ -46,7 +36,6 @@ export default function SliderCaptchaModal({
   const offsetRef = useRef(0)
   const dragRef = useRef({ startX: 0, startOffset: 0, maxPx: 1 })
   const successTimer = useRef<number | null>(null)
-  // 弹窗打开期间父组件会不断重渲染，回调用 ref 取最新值，避免 effect 因函数身份变化而清理成功定时器
   const phaseRef = useRef<Phase>('loading')
   const onCloseRef = useRef(onClose)
   phaseRef.current = phase
@@ -60,7 +49,6 @@ export default function SliderCaptchaModal({
     offsetRef.current = 0
     try {
       const res: any = await authApi.sliderCaptcha()
-      // 统一信封 { data:{...} }；兼容调试服务把字段直接放在顶层
       const data = res?.data?.id && res?.data?.background ? res.data : res
       if (!data?.id || !data?.background || !data?.piece) throw new Error('验证图加载失败')
       setChallenge({
@@ -189,8 +177,6 @@ export default function SliderCaptchaModal({
   const pieceWidthPct = challenge ? (challenge.pieceCanvas / challenge.width) * 100 : 0
   const pieceTopPct = challenge ? (challenge.pieceY / challenge.height) * 100 : 0
 
-  /* 必须挂到 body：首页舞台卡片带 transform，position:fixed 会被它当成包含块，
-     弹窗就会被塞进卡片内部并在窄屏下溢出视口。 */
   return createPortal(
     <div
       className="modal-overlay slider-overlay"

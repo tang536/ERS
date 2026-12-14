@@ -8,7 +8,6 @@ namespace ERental.Models;
 [Table("settle_record")]
 public class SettleRecord
 {
-    ///<summary>结算备注长度上限，与 remark 列的[MaxLength(200)] 一致</summary>
     private const int RemarkMaxLength = 200;
 
     [Key]
@@ -46,7 +45,6 @@ public class SettleRecord
     [Column("remark")]
     public string? Remark { get; private set; }
 
-    ///<summary>结算落库</summary>
     public static SettleRecord Create(
         (int OrderId, int? OperatorId) basic,
         (decimal ActualRent, decimal OverdueFee, decimal DamageFee) fee,

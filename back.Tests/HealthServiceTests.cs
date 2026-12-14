@@ -2,9 +2,6 @@ using ERental.Services;
 
 namespace ERental.Tests;
 
-/// <summary>
-/// /health 的状态汇总口径：Unhealthy 优先于 Degraded，不能出现「数据库挂了但只报降级」。
-/// </summary>
 public class HealthServiceTests
 {
     [Fact]

@@ -4,7 +4,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Tests;
 
-/// <summary>时区口径自检、脚本拆分、独立连接属性</summary>
 public class InfrastructureTests
 {
     [Theory]

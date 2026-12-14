@@ -8,10 +8,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ERental.Tests;
 
-/// <summary>
-/// 真实 MySQL 集成测试：每个用例独立建库、跑完即删，绝不复用开发/演示库。
-/// 覆盖此前只能靠手工烟测的两条写路径：盘点报表生成事务、结算账单视图。
-/// </summary>
 public class MySqlIntegrationTests
 {
     [MySqlFact]
@@ -26,11 +22,9 @@ public class MySqlIntegrationTests
     {
         using var testDb = TestDatabase.Create();
 
-        // 第二次安装：哈希一致 + 对象齐全，应直接返回，不重复执行 DDL
         SchemaObjects.EnsureInstalled(testDb.Db);
         SchemaObjects.EnsureInstalled(testDb.Db);
 
-        // 安装锁必须已释放：另一条独立连接能立刻拿到同名锁
         using var connection = DbConnectionFactory.CreateDedicated(testDb.Db);
         connection.Open();
         using var cmd = connection.CreateCommand();
@@ -117,14 +111,11 @@ public class MySqlIntegrationTests
         db.SettleRecords.Add(settle);
         await db.SaveChangesAsync();
 
-        // 结算列表从 GetAll 改成服务端分页（GetPaged），构造参数也多了 logs / images 等依赖；
-        // 本用例只验证结算账单视图的字段口径，其余依赖传 null 即可，不要让它们真的被调用。
         var service = new SettlementService(
             db, null!, null!, null!, null!, new PointService(db, NullLogger<PointService>.Instance), null!, NullLogger<SettlementService>.Instance);
         var page = await service.GetPaged(null, null, 1, 50);
         var rows = page.Items;
 
-        // 分页信封必须回传归一化后的 Page/PageSize，前端才能正确算页数
         Assert.Equal(1, page.Page);
         Assert.Equal(50, page.PageSize);
 
@@ -139,7 +130,6 @@ public class MySqlIntegrationTests
         Assert.True(row.SupplementCollected);
         Assert.Equal("集成测试结算", row.Remark);
 
-        // pageSize 超上限时实际只取 200 条，信封不能再回原值 500
         var clamped = await service.GetPaged(null, null, 0, 500);
         Assert.Equal(1, clamped.Page);
         Assert.Equal(Paging.MaxPageSize, clamped.PageSize);
@@ -151,17 +141,14 @@ public class MySqlIntegrationTests
         using var testDb = TestDatabase.Create();
         var db = testDb.Db;
 
-        //首次升级：写入版本号，并建出只在升级流程里出现的索引
         DbInitializer.EnsureSchemaUpgrades(db);
         Assert.Equal(DbInitializer.SchemaVersion, ReadSchemaVersion(db));
         Assert.True(IndexExists(db, "idx_msg_inbox"));
 
-        //模拟「有人手工删了索引」：版本未变时不重跑整批 DDL，索引保持缺失（证明版本门禁生效）
         db.Database.ExecuteSqlRaw("DROP INDEX `idx_msg_inbox` ON `message`;");
         DbInitializer.EnsureSchemaUpgrades(db);
         Assert.False(IndexExists(db, "idx_msg_inbox"));
 
-        //版本记录丢失（老库首次升级 / 回滚到更早版本）：必须重新执行升级并补回索引
         db.Database.ExecuteSqlRaw("DELETE FROM `schema_migration`");
         DbInitializer.EnsureSchemaUpgrades(db);
         Assert.True(IndexExists(db, "idx_msg_inbox"));
@@ -204,8 +191,6 @@ public class MySqlIntegrationTests
         var view = await db.OrderOverviews.AsNoTracking()
             .SingleAsync(o => o.OrderId == order.OrderId);
 
-        // 会话时区与应用一致时，2 小时前到期的订单必须被判为逾期；
-        // billable_hours 按 1 小时向上取整，至少 26 小时。
         Assert.Equal(1, view.IsOverdue);
         Assert.True(view.BillableHours >= 25);
     }
@@ -216,7 +201,6 @@ public class MySqlIntegrationTests
         using var testDb = TestDatabase.Create();
         var db = testDb.Db;
 
-        // 沙箱三件套齐全 → ResolveAsync 判定为真实模式；库里没有候选流水，所以不会发起任何 HTTP 请求。
         db.SystemConfigs.AddRange(
             SystemConfig.Create(PayConfigService.KeySandboxAppId, "test-app", "测试"),
             SystemConfig.Create(PayConfigService.KeySandboxPrivateKey, "dummy-private-key", "测试"),
@@ -237,7 +221,6 @@ public class MySqlIntegrationTests
         Assert.Equal(0, result.Scanned);
         Assert.Contains("扫描 0 笔", result.Message, StringComparison.Ordinal);
 
-        // 没有差异也要留巡检心跳，否则 /health 无法区分「没差异」与「任务没跑」
         var heartbeat = await db.PayReconcileLogs.AsNoTracking().SingleAsync();
         Assert.Equal(PayReconcileActions.Run, heartbeat.Action);
     }
@@ -259,12 +242,9 @@ public class MySqlIntegrationTests
 
         var service = new UserService(db, null!);
 
-        // 回归：UserType 是 [NotMapped] 的 TPH 判别属性，曾把 u.UserType == "admin" 写进 Where
-        // 导致 EF 翻译失败，所有需要管理员密码确认的账号操作一律 500。
         await service.VerifyAdminPassword(admin.UserId, "Guard12345");
         await Assert.ThrowsAsync<BusinessException>(() => service.VerifyAdminPassword(admin.UserId, "wrong-password"));
 
-        // 守卫通过后真实创建前台账号：TPH 判别值必须落成 reception
         var created = await service.CreateStaff(new CreateUserDto
         {
             LoginAccount = "guard_qt",
@@ -300,7 +280,6 @@ public class MySqlIntegrationTests
 
             var result = await service.ArchiveAsync();
 
-            // 归档文件必须先落盘，删除只作用于保留期外的行
             Assert.Equal(1, result.Archived);
             Assert.Equal(1, result.Deleted);
             var jsonl = await File.ReadAllTextAsync(Path.Combine(dir, result.FileName));

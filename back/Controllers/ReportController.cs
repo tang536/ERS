@@ -19,7 +19,6 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
     private readonly SettlementService _settleSvc = settleSvc;
     private readonly ILogger<ReportController> _logger = logger;
 
-    ///<summary>首页核心数据看板：管理员/前台/财务 均可查看</summary>
     [HttpGet("dashboard")]
     [Authorize(Policy = Policies.AnyStaff)]
     public async Task<IActionResult> Dashboard()
@@ -36,16 +35,12 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
         }
     }
 
-    //通知中心（列表/已读/删除）已统一到 MessageController
-
-    ///<summary>统计报表主接口（管理员/财务）</summary>
     [HttpGet("summary")]
     [Authorize(Policy = Policies.ReportRead)]
     public async Task<IActionResult> QueryReport(DateTime? from, DateTime? to)
     {
         try
         {
-            //读接口对"连接层瞬时故障"整段重试
             var data = await DbConcurrency.RetryTransientAsync(() => _svc.GetDashboard(from, to), _logger, "报表汇总");
             return Ok(new ApiResponse<VisualReport> { Data = data });
         }
@@ -56,7 +51,6 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
         }
     }
 
-    ///<summary>车辆运营统计</summary>
     [HttpGet("vehicles")]
     [Authorize(Policy = Policies.ReportRead)]
     public async Task<IActionResult> QueryVehicleReport(string? keyword, string? status, DateTime? from, DateTime? to)
@@ -67,12 +61,10 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
         }
         catch (Exception ex)
         {
-            //与下钻同处理：明细块失败只让这一块显示「异常+重试」，不拖垮整个报表页
             return Ok(new ApiResponse<VehicleStatDto> { Code = 500, Success = false, Message = ErrorText.Safe(ex), Data = null });
         }
     }
 
-    ///<summary>维保费用统计</summary>
     [HttpGet("maintenance")]
     [Authorize(Policy = Policies.ReportRead)]
     public async Task<IActionResult> QueryMaintenanceReport(DateTime? from, DateTime? to)
@@ -87,11 +79,6 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
         }
     }
 
-    ///<summary>
-    /// 损坏赔付 vs 维修成本（按月）：回答「收的赔偿够不够修这台车」。
-    /// 与维保费用统计分开，是因为二者口径不同——这里只认「归还损坏」类工单的成本，
-    /// 赔付侧只认结算单上的 damage_fee，混在一起会算出没有意义的差额。
-    ///</summary>
     [HttpGet("damage-cost")]
     [Authorize(Policy = Policies.ReportRead)]
     public async Task<IActionResult> QueryDamageCost(DateTime? from, DateTime? to)
@@ -102,12 +89,10 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
         }
         catch (Exception ex)
         {
-            //与维保统计同处理：单块失败只让这张卡片显示异常，不拖垮整个报表页
             return Ok(new ApiResponse<DamageCostDto> { Code = 500, Success = false, Message = ErrorText.Safe(ex), Data = null });
         }
     }
 
-    ///<summary>财务下钻：按「时间/订单/商户（收单渠道）」拆开看逐笔明细与金额构成</summary>
     [HttpGet("finance/drill")]
     [Authorize(Policy = Policies.FinanceOnly)]
     public async Task<IActionResult> DrillFinanceReport(string dim = "time", DateTime? from = null, DateTime? to = null)
@@ -118,7 +103,6 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
         }
         catch (Exception ex)
         {
-            //下钻是"锦上添花"的分析视图，失败不应让整个报表页白屏：统一 ApiResponse 失败态
             return Ok(new ApiResponse<FinanceDrillDto>
             {
                 Code = 500,
@@ -129,7 +113,6 @@ public class ReportController(ReportService svc, SettlementService settleSvc, IL
         }
     }
 
-    ///<summary>财务对账：按日期范围核对应收（订单租金+押金）与实收（支付记录），统计退款/补缴/结算笔数</summary>
     [HttpGet("reconcile")]
     [Authorize(Policy = Policies.FinanceOnly)]
     public async Task<IActionResult> ReconcileFinance(DateTime from, DateTime to)

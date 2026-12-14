@@ -14,7 +14,6 @@ public class AddonController(AddonService svc) : ControllerBase
 {
     private readonly AddonService _svc = svc;
 
-    ///<summary>增值服务列表：下单页只取启用项，运营页取全部</summary>
     [HttpGet]
     [Authorize(Policy = Policies.AdminOrReceptionOrCustomer)]
     public async Task<IActionResult> GetAddons(bool onlyEnabled = false) =>
@@ -28,7 +27,6 @@ public class AddonController(AddonService svc) : ControllerBase
         catch (Exception ex) when (ErrorText.IsHandled(ex)) { return BadRequest(new ApiResponse<object> { Code = 400, Message = ErrorText.Safe(ex), Success = false }); }
     }
 
-    ///<summary>上传服务图片：返回 /uploads/addon/… 相对 URL，保存时随 AddonInput.ImageUrl 回传</summary>
     [HttpPost("image")]
     [Authorize(Policy = Policies.AdminOnly)]
     [RequestSizeLimit(6 * 1024 * 1024)]

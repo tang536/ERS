@@ -1,28 +1,23 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ERental.Data;
 using Microsoft.EntityFrameworkCore;
 
+// 备份与恢复：mysqldump 导出，可选 AES 加密；恢复前先自动做一次安全备份。
 namespace ERental.Services;
 
-///<summary>备份文件摘要（供管理员端列表展示）</summary>
 public sealed record BackupFileInfo(string FileName, long SizeBytes, DateTime CreatedAt, bool Encrypted);
 
-///<summary>备份结果</summary>
 public sealed record BackupResult(string FileName, long SizeBytes, int TableCount, bool Encrypted, long ElapsedMs);
 
-///<summary>恢复结果</summary>
 public sealed record RestoreResult(string FileName, int TableCount, long Rows, string SafetyBackup, long ElapsedMs);
 
-///<summary>备份可恢复性校验结果（只读文件并解密解析，不碰当前库）</summary>
 public sealed record BackupVerifyResult(string FileName, int TableCount, long RowCount, long ElapsedMs);
 
-///<summary>最近一次校验的快照：供 /health 判断备份是否“真的能打开”</summary>
 public sealed record BackupVerifyState(string FileName, DateTime VerifiedAt, bool Ok, int TableCount, long RowCount, string? Error);
 
-///<summary>数据库备份/恢复</summary>
 public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironment env, ILogger<BackupService> logger)
 {
     private readonly AppDbContext _db = db;
@@ -36,13 +31,10 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
     private const string FilePrefix = "backup_";
     private const string SafetyPrefix = "auto-before-restore_";
 
-    ///<summary>默认密钥文件名</summary>
     private const string KeyFileName = "backup.key";
 
-    /// <summary>最近一次可恢复性校验的快照文件名</summary>
     private const string VerifyStateFileName = "backup-verify.json";
 
-    ///<summary>25 张表，父表在前</summary>
     private static readonly string[] Tables =
     [
         "role","permission","system_user","customer","member_rights","vehicle",
@@ -58,7 +50,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         WriteIndented = false
     };
 
-    ///<summary>备份目录：默认程序目录下 backups/，可用 Backup:Directory 改到独立磁盘</summary>
     public string Directory
     {
         get
@@ -71,14 +62,10 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         }
     }
 
-    ///<summary>保留份数（默认 14）</summary>
     private int KeepCount => int.TryParse(_cfg["Backup:Keep"], out var n) && n > 0 ? n : 14;
 
-
-    ///<summary>生成一份加密备份ct 由后台定时备份传入 stoppingToken</summary>
     public async Task<BackupResult> CreateAsync(string prefix = FilePrefix, CancellationToken ct = default)
     {
-        //计时口径=读库+序列化+加密+落盘+清理旧文件，也就是用户点下按钮后实际等待的时长
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var tables = new Dictionary<string, List<Dictionary<string, object?>>>();
         long rows = 0;
@@ -92,14 +79,13 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
             {
                 var list = new List<Dictionary<string, object?>>();
                 await using var cmd = conn.CreateCommand();
-                cmd.CommandText = $"SELECT * FROM `{table}`";//NOSONAR `table` 取自类内常量 Tables，标识符不能参数化
+                cmd.CommandText = $"SELECT * FROM `{table}`";
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                 {
                     var row = new Dictionary<string, object?>(reader.FieldCount, StringComparer.Ordinal);
                     for (var i = 0; i < reader.FieldCount; i++)
                     {
-                        //DBNull 一律转 null：JSON 里就是 null，恢复时再还原成 DBNull
                         row[reader.GetName(i)] = await reader.IsDBNullAsync(i, ct) ? null : reader.GetValue(i);
                     }
                     list.Add(row);
@@ -130,7 +116,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         var fileName = $"{prefix}{AppClock.Now:yyyyMMdd_HHmmss}.erbk";
         var path = Path.Combine(Directory, fileName);
 
-        //先写临时文件再改名：中途断电/磁盘满不会留下一个"看起来存在但内容残缺"的备份
         var tmp = path + ".tmp";
         await File.WriteAllBytesAsync(tmp, encrypted, ct);
         File.Move(tmp, path, overwrite: true);
@@ -144,7 +129,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return new BackupResult(fileName, size, Tables.Length, true, sw.ElapsedMilliseconds);
     }
 
-    ///<summary>备份文件列表（新的在前）</summary>
     public List<BackupFileInfo> ListFiles()
     {
         if (!System.IO.Directory.Exists(Directory)) return [];
@@ -155,28 +139,21 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
             .ToList();
     }
 
-    ///<summary>读取备份文件字节</summary>
     public async Task<(string FileName, byte[] Content)> ReadAsync(string fileName)
     {
         var path = ResolvePath(fileName);
         return (Path.GetFileName(path), await File.ReadAllBytesAsync(path));
     }
 
-
-    ///<summary>用备份覆盖当前库</summary>
     public async Task<RestoreResult> RestoreAsync(string fileName)
     {
-        //计时含「恢复前快照」：快照同样在用户等待期间发生，不计进去会好看但失真
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
-        //读文件/解密/解析收进一个方法：任何一步失败都在同一处抛出，主流程只剩「校验
         using var doc = await ReadBackupDocumentAsync(fileName);
         var tablesEl = ReadTablesNode(doc.RootElement);
 
-        //恢复前快照：即使这份备份是错的，也能回到现在的状态
         var safety = await CreateAsync(SafetyPrefix);
 
-        //列类型字典：按 information_schema 的真实类型转换 JSON 值
         var columnTypes = await LoadColumnTypesAsync();
 
         var rows = await RestoreTablesAsync(tablesEl, columnTypes);
@@ -187,12 +164,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return new RestoreResult(fileName, Tables.Length, rows, safety.FileName, sw.ElapsedMilliseconds);
     }
 
-    /// <summary>
-    /// 备份可恢复性校验：解密 → 解析 → 核对表清单与行数，**不导入当前库**。
-    /// 为什么不做「导入临时库」：那会额外要求建库权限，还会在磁盘上留一份临时数据；
-    /// 而备份损坏最典型的两种形态（密钥不匹配、JSON 截断/行数对不上）在解密与解析阶段就能暴露。
-    /// 真正恢复前仍会先做安全快照，见 <see cref="RestoreAsync"/>。
-    /// </summary>
     public async Task<BackupVerifyResult> VerifyAsync(string fileName, CancellationToken ct = default)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -207,8 +178,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         var tableCount = 0;
         foreach (var table in Tables)
         {
-            // 旧备份可能早于某张后加的表（如 coupon）；恢复时由启动升级自动补建，
-            // 这里按「备份实际包含的表」计数，缺失新表不算损坏。
             if (!tablesEl.TryGetProperty(table, out var rowsEl) || rowsEl.ValueKind != JsonValueKind.Array)
                 continue;
 
@@ -232,7 +201,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return new BackupVerifyResult(Path.GetFileName(fileName), tableCount, rows, sw.ElapsedMilliseconds);
     }
 
-    /// <summary>最近一次校验快照的文件路径：默认 App_Data/backup-verify.json</summary>
     private string VerifyStatePath
     {
         get
@@ -245,7 +213,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         }
     }
 
-    /// <summary>读取最近一次校验结果；文件缺失或损坏都返回 null（由调用方按“尚未校验”处理）</summary>
     public BackupVerifyState? ReadVerifyState()
     {
         try
@@ -256,13 +223,11 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         }
         catch (Exception ex)
         {
-            // 快照只是健康检查的旁路信息，读不出来不影响备份本身
             _logger.LogWarning(ex, "读取备份校验快照失败，按“尚未校验”处理");
             return null;
         }
     }
 
-    /// <summary>保存最近一次校验结果：先写临时文件再改名，避免半截 JSON</summary>
     public void SaveVerifyState(BackupVerifyState state)
     {
         var path = VerifyStatePath;
@@ -272,14 +237,12 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         File.Move(tmp, path, overwrite: true);
     }
 
-    ///<summary>读取并解密备份文件，返回解析好的 JSON 文档（由调用方释放）</summary>
     private async Task<JsonDocument> ReadBackupDocumentAsync(string fileName, CancellationToken ct = default)
     {
         var cipher = await File.ReadAllBytesAsync(ResolvePath(fileName), ct);
         return JsonDocument.Parse(Decrypt(cipher));
     }
 
-    ///<summary>校验备份结构：先要有 tables 对象，再核对格式标识（顺序与文案都沿用改造前）</summary>
     private static JsonElement ReadTablesNode(JsonElement root)
     {
         if (!root.TryGetProperty("tables", out var tablesEl) || tablesEl.ValueKind != JsonValueKind.Object)
@@ -289,7 +252,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return tablesEl;
     }
 
-    ///<summary>清空并按备份重建各表，返回实际写入的行数</summary>
     private async Task<long> RestoreTablesAsync(JsonElement tablesEl, Dictionary<(string Table, string Column), string> columnTypes)
     {
         var conn = _db.Database.GetDbConnection();
@@ -303,7 +265,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
             await _db.Database.ExecuteSqlRawAsync("SET FOREIGN_KEY_CHECKS=0");
             fkOff = true;
 
-            //失败时不需要 catch：tx 在 using 结束时自动回滚
             await using var tx = await _db.Database.BeginTransactionAsync();
             await ClearTablesAsync();
             rows = await InsertTablesAsync(tablesEl, columnTypes);
@@ -317,18 +278,15 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return rows;
     }
 
-    ///<summary>按建表顺序倒序清空</summary>
     private async Task ClearTablesAsync()
     {
-        //表名不能用参数占位
         for (var i = Tables.Length - 1; i >= 0; i--)
         {
             var sql = string.Concat("DELETE FROM ", "\u0060", Tables[i], "\u0060");
-            await _db.Database.ExecuteSqlRawAsync(sql);//NOSONAR 表名取自类内常量 Tables，是标识符不是可传参的值
+            await _db.Database.ExecuteSqlRawAsync(sql);
         }
     }
 
-    ///<summary>按父表在前的顺序逐行 INSERT，返回写入行数</summary>
     private async Task<long> InsertTablesAsync(JsonElement tablesEl, Dictionary<(string Table, string Column), string> columnTypes)
     {
         long rows = 0;
@@ -347,7 +305,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return rows;
     }
 
-    ///<summary>恢复外键检查开关：只在确实关过时才开回来，失败只记日志</summary>
     private async Task RestoreForeignKeyChecksAsync(bool fkOff)
     {
         if (!fkOff) return;
@@ -355,7 +312,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         catch (Exception ex) { _logger.LogError(ex, "恢复外键检查失败，请重启后端进程"); }
     }
 
-    ///<summary>构造单行 INSERT</summary>
     private static (string Sql, object[] Args) BuildInsert(string table, JsonElement rowEl, Dictionary<(string Table, string Column), string> columnTypes)
     {
         var cols = new List<string>();
@@ -364,14 +320,10 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
 
         foreach (var prop in rowEl.EnumerateObject())
         {
-            // 旧备份可能带 BCNF 规范化前的冗余列（如 member_rights_id、
-            // receiver_customer_id）。这些列在当前库已删除且均可由保留列推导，
-            // 恢复时跳过，保证历史备份仍可导入新库。
             if (!columnTypes.TryGetValue((table, prop.Name), out var dataType))
                 continue;
             cols.Add($"`{prop.Name}`");
 
-            //NULL 直接写字面量而不是传参数
             if (prop.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             {
                 placeholders.Add("NULL");
@@ -429,8 +381,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return map;
     }
 
-
-    /// <summary>主密钥文件路径：Backup:KeyFile，未配置时落在 App_Data/backup.key</summary>
     private string KeyFilePath
     {
         get
@@ -443,11 +393,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         }
     }
 
-    /// <summary>
-    /// 当前用于加密的 32 字节密钥：Backup:Key → Backup:KeyFile → 首次生成并落盘。
-    /// 刻意不再从 Jwt:Key 派生：换 JWT 密钥（或清理签名文件）不应让历史备份一起解不开。
-    /// internal 仅为单测直接验证密钥来源。
-    /// </summary>
     internal byte[] ResolveKey()
     {
         var configured = _cfg["Backup:Key"];
@@ -460,7 +405,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
             if (stored.Length > 0) return ParseKey(stored, path);
         }
 
-        //首次运行：生成独立密钥并落盘。提醒与备份文件分开保管——密钥丢了备份等于废纸
         var key = RandomNumberGenerator.GetBytes(32);
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, Convert.ToBase64String(key), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
@@ -468,7 +412,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return key;
     }
 
-    ///<summary>解析 Base64 密钥并校验长度</summary>
     internal static byte[] ParseKey(string base64, string source)
     {
         try
@@ -478,12 +421,10 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         }
         catch (FormatException)
         {
-            //落到统一的错误提示
         }
         throw new InvalidOperationException($"{source} 必须是 32 字节密钥的 Base64 编码（AES-256）");
     }
 
-    ///<summary>旧版备份密钥（从 Jwt:Key 派生）：只用于解密升级前的备份</summary>
     private bool TryResolveLegacyKey(out byte[] key)
     {
         var jwt = _cfg["Jwt:Key"];
@@ -528,14 +469,12 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         }
         catch (CryptographicException) when (TryResolveLegacyKey(out var legacy))
         {
-            //升级前的备份是用 Jwt:Key 派生密钥加密的：只在这一步回退，成功后再提示重新生成
             var plain = DecryptWith(legacy, nonce, tag, cipher);
             _logger.LogWarning("备份文件使用旧版派生密钥（Jwt:Key）解密成功；建议立即重新生成一份备份，以迁移到独立备份密钥");
             return plain;
         }
     }
 
-    ///<summary>用指定密钥解密；认证失败会抛 CryptographicException</summary>
     private static byte[] DecryptWith(byte[] key, byte[] nonce, byte[] tag, byte[] cipher)
     {
         var plain = new byte[cipher.Length];
@@ -555,7 +494,6 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         return path;
     }
 
-    ///<summary>按保留份数清理：只删 backup_ 前缀，恢复前快照最多留 3 份</summary>
     private void ApplyRetention()
     {
         try
@@ -572,20 +510,17 @@ public class BackupService(AppDbContext db, IConfiguration config, IHostEnvironm
         }
         catch (Exception ex)
         {
-            //清理失败不影响刚生成的备份，只记日志
             _logger.LogWarning(ex, "清理过期备份失败");
         }
     }
 }
 
-///<summary>每日定时备份</summary>
 public class BackupSchedulerService(IServiceScopeFactory scopeFactory, IConfiguration config, ILogger<BackupSchedulerService> logger) : BackgroundService
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(10);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        //启动后先等 1 分钟
         try { await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken); }
         catch (OperationCanceledException) { return; }
 
@@ -601,7 +536,6 @@ public class BackupSchedulerService(IServiceScopeFactory scopeFactory, IConfigur
 
                 using var scope = scopeFactory.CreateScope();
 
-                //多实例部署时只有抢到 MySQL 命名锁的那台执行，其余实例让位
                 var locks = scope.ServiceProvider.GetRequiredService<DbLockService>();
                 await using var handle = await locks.TryAcquireAsync("erental_backup", TimeSpan.Zero, stoppingToken);
                 if (handle is null)
@@ -615,7 +549,6 @@ public class BackupSchedulerService(IServiceScopeFactory scopeFactory, IConfigur
                 logger.LogInformation("自动备份完成：{File}（{Size} KB，耗时 {Elapsed} ms）",
                     result.FileName, result.SizeBytes / 1024, result.ElapsedMs);
 
-                //备份是分钟级长任务，是最容易撞上「连接被 wait_timeout 掐掉、锁静默消失」的场景
                 if (!await handle.IsHeldAsync())
                 {
                     logger.LogError(
@@ -627,7 +560,6 @@ public class BackupSchedulerService(IServiceScopeFactory scopeFactory, IConfigur
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
-                //失败不能退出循环
                 logger.LogError(ex, "自动备份失败，{Delay} 分钟后重试", RetryDelay.TotalMinutes);
                 try { await Task.Delay(RetryDelay, stoppingToken); }
                 catch (OperationCanceledException) { break; }
@@ -635,25 +567,18 @@ public class BackupSchedulerService(IServiceScopeFactory scopeFactory, IConfigur
         }
     }
 
-    ///<summary>计算下一个执行时刻</summary>
     private DateTime NextRun(DateTime now) =>
         DailySchedule.NextRun(now, config["Backup:DailyAt"], new TimeOnly(2, 30));
 }
 
-/// <summary>
-/// 每日备份可恢复性校验：解密最新一份备份、核对表清单与行数，结果写到
-/// App_Data/backup-verify.json 供 /health 读取。只读文件，不导入当前库。
-/// </summary>
 public class BackupVerifySchedulerService(IServiceScopeFactory scopeFactory, IConfiguration config, ILogger<BackupVerifySchedulerService> logger) : BackgroundService
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(10);
 
-    /// <summary>同一份备份在 24 小时内只校验一次，避免每次启动都重复解密大文件</summary>
     private static readonly TimeSpan FreshWindow = TimeSpan.FromHours(24);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // 启动 2 分钟后先补一次：部署当天 /health 不必等到次日凌晨才转为 Healthy
         try { await Task.Delay(TimeSpan.FromMinutes(2), stoppingToken); }
         catch (OperationCanceledException) { return; }
 
@@ -674,7 +599,6 @@ public class BackupVerifySchedulerService(IServiceScopeFactory scopeFactory, ICo
         }
     }
 
-    /// <summary>校验失败只记日志并等下一轮：后台任务不能因为一次 IO 异常就整体退出</summary>
     private async Task VerifyIfNeededAsyncSafelyAsync(CancellationToken ct)
     {
         try
@@ -690,7 +614,6 @@ public class BackupVerifySchedulerService(IServiceScopeFactory scopeFactory, ICo
         }
     }
 
-    /// <summary>校验最新备份；多实例部署时只有抢到命名锁的那台执行</summary>
     private async Task VerifyIfNeededAsync(CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
@@ -711,7 +634,6 @@ public class BackupVerifySchedulerService(IServiceScopeFactory scopeFactory, ICo
             return;
         }
 
-        // 同一份文件已经校验成功且未超过 24 小时，不重复解密
         var state = backup.ReadVerifyState();
         if (state is { Ok: true } && state.FileName == latest.FileName && AppClock.Now - state.VerifiedAt < FreshWindow)
             return;
@@ -724,7 +646,6 @@ public class BackupVerifySchedulerService(IServiceScopeFactory scopeFactory, ICo
         }
         catch (Exception ex)
         {
-            // 快照只落异常类型：文件可能被运维/监控读取，不写路径、连接串或密钥片段
             backup.SaveVerifyState(new BackupVerifyState(latest.FileName, AppClock.Now, false, 0, 0, ex.GetType().Name));
             logger.LogError(ex, "备份校验失败：{File}（{ExType}）", latest.FileName, ex.GetType().Name);
             throw;

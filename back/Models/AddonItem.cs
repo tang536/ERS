@@ -5,10 +5,6 @@ using ERental.Services;
 
 namespace ERental.Models;
 
-///<summary>
-/// 增值服务项：骑行保险、头盔、儿童座椅、送车上门等。
-/// 计价方式只有「一次性」与「按天」两种，避免把定价模型做成配置引擎。
-///</summary>
 [Table("addon_item")]
 public class AddonItem
 {
@@ -34,7 +30,6 @@ public class AddonItem
     [Column("description")]
     public string? Description { get; private set; }
 
-    ///<summary>服务图片：下单页展示用，保存 ImageStorage 生成的 /uploads/addon/… 相对 URL</summary>
     [MaxLength(255)]
     [Column("image_url")]
     public string? ImageUrl { get; private set; }
@@ -43,11 +38,9 @@ public class AddonItem
     [Column("status")]
     public string Status { get; private set; } = "启用";
 
-    ///<summary>实物类增值服务库存；-1 表示不限制库存（送车上门、保险等虚拟服务）</summary>
     [Column("stock_qty")]
     public int StockQty { get; private set; } = -1;
 
-    ///<summary>低库存提醒阈值；0 表示不提醒</summary>
     [Column("low_stock_threshold")]
     public int LowStockThreshold { get; private set; }
 
@@ -97,7 +90,6 @@ public class AddonItem
         Status = status;
     }
 
-    ///<summary>设置或清除服务图片：只接受本系统 /uploads/addon/ 下的地址</summary>
     public void SetImage(string? url)
     {
         if (string.IsNullOrWhiteSpace(url))
@@ -111,10 +103,8 @@ public class AddonItem
         ImageUrl = trimmed;
     }
 
-    ///<summary>按租期计算费用：按天项以「向上取整的天数」计，一次性项只收一次</summary>
     public decimal AmountFor(int billableDays) => IsDaily ? Math.Round(Price * Math.Max(1, billableDays), 2) : Price;
 
-    ///<summary>下单占用 1 件库存；-1 表示不限库存。库存不足直接拒绝，避免超卖。</summary>
     public void ConsumeOne()
     {
         if (StockQty < 0) return;
@@ -122,7 +112,6 @@ public class AddonItem
         StockQty--;
     }
 
-    ///<summary>订单取消时归还 1 件库存；不限库存的项不动。</summary>
     public void RestoreOne()
     {
         if (StockQty >= 0) StockQty++;

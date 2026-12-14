@@ -5,15 +5,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ERental.Services;
 
-/// <summary>
-/// 订单活动聚合：时间线与车辆可用日历。只读、不参与下单事务，
-/// 因此单独成服务，避免把 OrderService 继续堆大。
-/// </summary>
 public class OrderActivityService(AppDbContext db)
 {
     private readonly AppDbContext _db = db;
 
-    /// <summary>订单完整时间线，按发生时间正序；缺时间的历史事件排在最后，不伪造时刻。</summary>
     public async Task<OrderTimelineDto> GetTimelineAsync(int orderId)
     {
         var order = await _db.RentalOrders.AsNoTracking()
@@ -136,10 +131,6 @@ public class OrderActivityService(AppDbContext db)
         };
     }
 
-    /// <summary>
-    /// 车辆可用日历：返回每台车在时间窗内的活跃档期（待支付/已支付/租赁中）。
-    /// 时间窗含首尾两天，最长 31 天，避免一次查询扫全表。
-    /// </summary>
     public async Task<VehicleCalendarResultDto> GetCalendarAsync(DateTime? from, DateTime? to, int? vehicleId)
     {
         var localToday = AppClock.Now.Date;

@@ -1,3 +1,4 @@
+// 路由表：按角色做访问控制（ROUTE_ROLES），未登录跳登录页，页面统一懒加载分包。
 import { useEffect, Suspense, lazy } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth, homePathOf, ROLE } from '@/hooks/useAuth'
@@ -7,18 +8,9 @@ import Icon from '@/components/Icon'
 import NotFound from '@/components/Forbidden'
 import Layout from '@/components/Layout'
 
-// 落地页（含登录 / 注册卡面）为首屏必经路径，保持同步引入
 import Login from './components/Login'
 import Landing from './pages/Landing'
 
-/*
- * 其余页面全部按路由懒加载。
- *
- * 同步引入会让 vite 打出单个 chunk，顾客在手机上打开落地页也要先下载员工端才用到的
- * echarts 报表代码（单 chunk 1.37 MB）。拆开之后首屏只拿落地页与公共依赖，
- * 员工报表那一坨只有管理员点进「报表」才加载。
- * 只是加载时机变了，路由路径、权限判定、组件本身都没有改。
- */
 const MyOrders = lazy(() => import('./pages/MyOrders'))
 const MySettlements = lazy(() => import('./pages/MySettlements'))
 const Notifications = lazy(() => import('./pages/Notifications'))
@@ -34,7 +26,6 @@ const MockPay = lazy(() => import('./pages/MockPay'))
 const PayResult = lazy(() => import('./pages/PayResult'))
 const ChangePassword = lazy(() => import('./pages/ChangePassword'))
 
-// 工作人员端页面（从 staff 工程合并而来）
 const Dashboard = lazy(() => import('./pages/staff/Dashboard'))
 const StaffVehicles = lazy(() => import('./pages/staff/Vehicles'))
 const Customers = lazy(() => import('./pages/staff/Customers'))
@@ -49,7 +40,6 @@ const Operations = lazy(() => import('./pages/staff/Operations'))
 const CouponVerify = lazy(() => import('./pages/staff/CouponVerify'))
 const Shifts = lazy(() => import('./pages/staff/Shifts'))
 
-/** 懒加载路由的占位。只在首次点进某个页面、chunk 还没下载完的瞬间出现。 */
 function PageLoading() {
   return (
     <div
@@ -69,13 +59,11 @@ function PageLoading() {
   )
 }
 
-/** 给单个路由套一个 Suspense 边界（顶层独立页用；嵌套路由的边界在 Layout 的 Outlet 外） */
 const L = (node: JSX.Element) => <Suspense fallback={<PageLoading />}>{node}</Suspense>
 
 const R = (path: string) => ROUTE_ROLES[path]
 const notified = new Set<string>()
 
-/** 统一守卫：未登录跳登录；已登录但角色不匹配回各自首页 */
 function Guard({ roles, children }: { roles?: string[]; children: JSX.Element }) {
   const { user } = useAuth()
   const { toast } = useUI()
@@ -93,10 +81,7 @@ function Guard({ roles, children }: { roles?: string[]; children: JSX.Element })
     toast(`「${roleName}」角色没有该功能的访问权限，已返回工作台`, 'warning')
   }, [denied, roleName, location.pathname, toast])
 
-  // 未登录 → 登录页（外层 Layout 守卫会先到这里）：原路径放进 state.from，
-  // 由落地页判断来源是否员工路由来决定点亮哪张登录卡（见 pages/Landing.tsx）
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />
-  // 临时密码未修改：除改密页外全部拦回，不能靠前端「提示」当权限
   if (user.mustChangePassword && location.pathname !== '/change-password')
     return <Navigate to="/change-password" replace />
   if (denied) {
@@ -107,7 +92,6 @@ function Guard({ roles, children }: { roles?: string[]; children: JSX.Element })
   return children
 }
 
-/** 顾客端专属守卫：同时校验「是顾客」与「路径已登记」 */
 function CustomerGuard({ pathKey, children }: { pathKey: string; children: JSX.Element }) {
   const { user } = useAuth()
   const { toast } = useUI()
@@ -135,7 +119,6 @@ function CustomerGuard({ pathKey, children }: { pathKey: string; children: JSX.E
   return children
 }
 
-/** 根路径：已登录按角色进工作台，未登录看落地页 */
 function RootIndex() {
   const { user } = useAuth()
   if (!user) return <Landing />
@@ -146,11 +129,11 @@ function RootIndex() {
 export default function App() {
   return (
     <Routes>
-      {/* 首屏：产品介绍落地页（无需登录），登录 / 注册是页内卡面 */}
+      {}
       <Route path="/" element={<RootIndex />} />
       <Route path="/login" element={<Login />} />
 
-      {/* 模拟收银台 / 支付回跳：独立全屏、无需登录 */}
+      {}
       <Route path="/mock-pay" element={L(<MockPay />)} />
       <Route path="/pay-result" element={L(<PayResult />)} />
 
@@ -162,15 +145,15 @@ export default function App() {
           </Guard>
         }
       >
-        {/* 员工临时密码强制修改：允许所有员工角色，改密成功后重新登录 */}
+        {}
         <Route path="change-password" element={<Guard><ChangePassword /></Guard>} />
 
-        {/* ===== 顾客端 ===== */}
+        {}
         <Route path="my-orders" element={<CustomerGuard pathKey="/my-orders"><MyOrders /></CustomerGuard>} />
         <Route path="my-settlements" element={<CustomerGuard pathKey="/my-settlements"><MySettlements /></CustomerGuard>} />
         <Route path="notifications" element={<Guard roles={R('/notifications')}><Notifications /></Guard>} />
         <Route path="rent" element={<CustomerGuard pathKey="/rent"><RentBike /></CustomerGuard>} />
-        {/* 车辆详情：列表 → 详情 → 试算 → 下单，权限沿用 /rent */}
+        {}
         <Route path="rent/:vehicleId" element={<CustomerGuard pathKey="/rent"><RentVehicle /></CustomerGuard>} />
         <Route path="coupons" element={<CustomerGuard pathKey="/coupons"><MyCoupons /></CustomerGuard>} />
         <Route path="vehicle-catalog" element={<CustomerGuard pathKey="/vehicle-catalog"><VehiclesCatalog /></CustomerGuard>} />
@@ -179,15 +162,15 @@ export default function App() {
         <Route path="pay/:orderNo" element={<CustomerGuard pathKey="/my-orders"><PayPage /></CustomerGuard>} />
         <Route path="supplement-pay/:payId" element={<CustomerGuard pathKey="/supplement-pay"><SupplementPayPage /></CustomerGuard>} />
 
-        {/* ===== 工作人员端 ===== */}
+        {}
         <Route path="dashboard" element={<Guard roles={R('/dashboard')}><Dashboard /></Guard>} />
-        {/* 「创建订单」已并入「租赁订单」页的第二个页签，旧链接重定向保持兼容 */}
+        {}
         <Route path="orders" element={<Guard roles={R('/orders')}><Orders /></Guard>} />
         <Route path="orders/create" element={<Navigate to="/orders?view=create" replace />} />
         <Route path="settlements" element={<Guard roles={R('/settlements')}><Settlements /></Guard>} />
         <Route path="customers" element={<Guard roles={R('/customers')}><Customers /></Guard>} />
         <Route path="members" element={<Guard roles={R('/members')}><Members /></Guard>} />
-        {/* 「车辆盘点」「维保管理」已并入「车辆管理」页的页签，旧链接重定向保持兼容 */}
+        {}
         <Route path="vehicles" element={<Guard roles={R('/vehicles')}><StaffVehicles /></Guard>} />
         <Route path="maintenance" element={<Navigate to="/vehicles?view=maintenance" replace />} />
         <Route path="operations" element={<Guard roles={R('/operations')}><Operations /></Guard>} />
@@ -195,7 +178,7 @@ export default function App() {
         <Route path="shifts" element={<Guard roles={R('/shifts')}><Shifts /></Guard>} />
         <Route path="reports" element={<Guard roles={R('/reports')}><Reports /></Guard>} />
         <Route path="users" element={<Guard roles={R('/users')}><Users /></Guard>} />
-        {/* 「支付配置」已并入「系统配置」页的第二个页签，旧链接重定向保持兼容 */}
+        {}
         <Route path="config" element={<Guard roles={R('/config')}><SystemConfig /></Guard>} />
         <Route path="dict" element={<Guard roles={R('/dict')}><DataDict /></Guard>} />
         <Route path="pay-config" element={<Navigate to="/config?tab=pay" replace />} />

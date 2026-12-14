@@ -27,7 +27,6 @@ public class ScrapRecord
     [Column("operator_id")]
     public int? OperatorId { get; private set; }
 
-    ///<summary>报废留痕：车辆 ID 与原因长度在实体内校验</summary>
     public static ScrapRecord Create(int vehicleId, string? scrapReason, int? operatorId, DateTime? scrapTime = null)
     {
         if (vehicleId <= 0) throw new BusinessException("报废记录必须关联有效车辆");

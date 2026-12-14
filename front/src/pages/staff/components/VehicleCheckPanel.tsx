@@ -9,17 +9,9 @@ import { fmtD, fmtDT } from '@/utils/datetime'
 const ACTUAL_STATUSES = ['空闲', '在租', '维保', '报废']
 
 interface Props {
-  /**
-   * 「生成报表」按钮在**页面标题行**（由 Vehicles.tsx 渲染），与「车辆盘点」标题同行靠右。
-   * 父级生成成功后把这个计数 +1，本面板据此重新拉一次数据，报表页签立刻能看到新记录。
-   */
   refreshToken?: number
 }
 
-/**
- * 车辆盘点面板：作为「车辆管理」页的第二个页签渲染（不再有独立的 /check 路由）。
- * 自身不再包 .card 外壳 —— 外层的「车辆管理」卡片已提供标题与上下文。
- */
 export default function VehicleCheckPanel({ refreshToken = 0 }: Props) {
   const { toast } = useUI()
   const [checks, setChecks] = useState<CarCheckList[]>([])
@@ -46,7 +38,6 @@ export default function VehicleCheckPanel({ refreshToken = 0 }: Props) {
       setLoading(false)
     }
   }
-  // refreshToken 变化 = 父级刚生成过报表，重新拉一次列表
   useEffect(() => { load() }, [refreshToken])
 
   const handleAdd = async () => {
@@ -62,10 +53,8 @@ export default function VehicleCheckPanel({ refreshToken = 0 }: Props) {
   }
 
   const diffCount = checks.filter(c => !c.isMatch).length
-  /** 已选车辆（手工下拉或扫码选定皆有）：用于展示系统状态，供现场核对 */
   const selectedVehicleInfo = vehicles.find(v => v.vehicleId === selectedVehicle)
 
-  /** 扫码盘点：扫车上的二维码直接定位车辆，省去在下拉里翻找 */
   const handlePicked = (detail: VehicleQrDetail) => {
     setSelectedVehicle(detail.vehicleId)
     setError('')
@@ -84,8 +73,8 @@ export default function VehicleCheckPanel({ refreshToken = 0 }: Props) {
             盘点报表<span className="tab-count">{reports.length}</span>
           </button>
         </div>
-        {/* 「生成报表」已上移到页面标题行（与「车辆盘点」标题同行靠右），
-            这里只留账实差异的实时提示，页签行不再有按钮。 */}
+        {
+}
         <div className="toolbar-actions" style={{ marginLeft: 'auto' }}>
           {diffCount > 0 && <span className="status-tag status-danger">{diffCount} 条账实差异</span>}
         </div>
@@ -95,9 +84,8 @@ export default function VehicleCheckPanel({ refreshToken = 0 }: Props) {
         <>
           <div className="inline-panel">
             <div className="inline-panel-title"><Icon name="create-order" size={16} chip />新增盘点</div>
-            {/* 两行表单：第一行「车辆 + 扫码」，第二行「实际状态 + 差异说明 + 提交」。
-                父行必须 stretch（而不是 center），否则子组按内容宽度居中，
-                整块表单会缩在浅色面板中央、左右各留一大片空白。 */}
+            {
+}
             <div className="inline-panel-row check-form-stack">
               <div className="field-with-scan">
                 <select value={selectedVehicle} onChange={e => { setSelectedVehicle(Number(e.target.value)); setError('') }}>
@@ -194,7 +182,7 @@ export default function VehicleCheckPanel({ refreshToken = 0 }: Props) {
         </>
       )}
 
-      {/* 扫码盘点：扫码枪直接扫车上的二维码，或手工输入车辆编号 */}
+      {}
       {showLookup && (
         <VehicleQrLookup
           onClose={() => setShowLookup(false)}

@@ -9,11 +9,9 @@ export interface DemoPricing {
 
 interface RentDemoProps {
   pricing: DemoPricing
-  /** 点了「按这个价格去下单」之后，把用户送到顾客登录卡 */
   onTry: () => void
 }
 
-/** 租期选项：小时数与按钮文案 */
 const TERMS = [
   { hours: 4, label: '4 小时' },
   { hours: 12, label: '12 小时' },
@@ -22,7 +20,6 @@ const TERMS = [
   { hours: 168, label: '7 天' },
 ]
 
-/** 实际归还：比约定时间晚多少小时 */
 const RETURNS = [
   { extra: 0, label: '按时归还' },
   { extra: 1, label: '晚 1 小时' },
@@ -30,11 +27,6 @@ const RETURNS = [
   { extra: 6, label: '晚 6 小时' },
 ]
 
-/**
- * 会员折扣为演示档位：真实门店的等级名与折扣存在 member_rights 表，
- * 由 fn_member_discount 读取。这里只用于展示「折扣如何参与计价」，
- * 页面下方会明确标注，不让演示数字被误当成某家门店的实际政策。
- */
 const MEMBERS = [
   { key: '普通会员', discount: 1 },
   { key: '银卡会员', discount: 0.95 },
@@ -100,10 +92,8 @@ const ROLE_NOTES: Record<RoleKey, string[]> = {
   ],
 }
 
-/** 金额格式：固定两位小数，避免浮点尾数直接出现在页面上 */
 const money = (value: number) => `¥${value.toFixed(2)}`
 
-/** 与后端 Math.Round(value, 2) 同口径：先乘 100 四舍五入再加回小数位 */
 const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
 
 export default function RentDemo({ pricing, onTry }: RentDemoProps) {
@@ -137,7 +127,6 @@ export default function RentDemo({ pricing, onTry }: RentDemoProps) {
   }, [hours, extraHours, memberKey, pricing])
 
   const activeRole = ROLE_TABS.find(r => r.key === role) ?? ROLE_TABS[0]
-  /** 订单号按演示日期固定，避免每次渲染都变，读起来像一张真实单据 */
   const demoNo = '20261113-001'
   const orderStatus =
     activeRole.step <= 0 ? '待支付'

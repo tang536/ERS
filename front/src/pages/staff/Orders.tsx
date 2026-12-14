@@ -21,20 +21,13 @@ import OrderChangeModal from './components/OrderChangeModal'
 import { AppointmentPanel, ReturnRequestPanel } from './components/OpsExtPanels'
 import Pagination from '@/components/Pagination'
 
-/** 默认每页条数；用户可在分页条上改（对账时一屏看更多） */
 const DEFAULT_PAGE_SIZE = 10
-/** 可排序字段的白名单（小写，与后端 QueryAsync 的 switch 键一致）：URL 里的 sort 参数不可信，必须收敛到这张表里 */
 const SORT_KEYS = ['createtime', 'leasestart', 'leaseend', 'totalrent', 'deposit', 'orderno']
 
 const statusMap = ORDER_BADGE
 
 const STATUS_OPTIONS = ['待支付', '已支付', '租赁中', '已完结', '已取消']
 
-/**
- * 订单到期预警（系统操作 #6，OrderController.Warnings）。
- * 后端只回在租/已支付且到期时间落在 warnDays 内的单子，分「已逾期」与「即将到期」两类。
- * 这两个数字是前台当天要打的电话清单，所以放在列表页最上方而不是藏进筛选项。
- */
 type OrderWarning = {
   orderId: number
   orderNo: string
@@ -56,50 +49,20 @@ type WarningSummary = {
   items: OrderWarning[]
 }
 
-/**
- * 租赁订单页。
- *
- * 结构图「租赁订单管理模块」下含「订单创建与续租 / 订单退租与取消 / 订单预警与查询」三个子项，
- * 因此原独立页 创建订单（/orders/create）并入本页作为第二个页签，与结构图对齐。
- * 旧链接 /orders/create 仍可用（路由重定向到 /orders?view=create）。
- */
 export default function Orders() {
   const { toast, confirm, prompt } = useUI()
-  /**
-   * 用况2「创建租赁订单」的发起者是前台：管理员可查询订单用于监督，
-   * 但开单、续租、取消这些业务动作只在前台出现（后端接口同样已限制为前台）。
-   */
   const { hasRole } = useAuth()
   const canOperate = hasRole([ROLE.RECEPTION])
-  /** 财务：只读查看租金/押金/订单状态，不出现任何开单或改单入口 */
   const isFinance = hasRole([ROLE.FINANCE]) && !hasRole([ROLE.ADMIN, ROLE.RECEPTION])
   const [searchParams, setSearchParams] = useSearchParams()
   const [list, setList] = useState<Order[]>([])
-  /**
-   * 筛选条件全部从 URL 初始化——这样刷新页面、从详情页返回、把链接发给同事，
-   * 看到的都是同一批订单，而不是每次回到「全部订单」重新筛一遍。
-   * 顶栏全局搜索带 ?q= 进来时也走这条通路。
-   */
   const [keyword, setKeyword] = useState(searchParams.get('q') || '')
   const [status, setStatus] = useState(searchParams.get('status') || '')
-  /**
-   * 起租日期区间。业务上「这批单是哪几天起租的」比「哪几天录入系统」更常用于对账，
-   * 所以区间落在 startDate（起租）而不是创建时间上，与导出口径保持一致。
-   *
-   * 默认带出**近 30 天**（含今天）：留空时两个日期框只显示「年/月/日」占位，
-   * 看不出查的是哪段时间。与报表页、操作日志、结算记录、客户消费记录同一口径。
-   * 日期框可改、可清空，清空即查全部历史订单。
-   *
-   * 默认值在挂载时算一次并固定（ref）：跨午夜时不漂移，「重置」回的也永远是
-   * 打开页面时看到的那个区间。URL 同步时把等于默认值的区间视为「无筛选」不写出，
-   * 地址栏保持干净（默认状态就是 /orders）。
-   */
   const defaultRangeRef = useRef(recentDateRange(30))
   const DEF_FROM = defaultRangeRef.current.from
   const DEF_TO = defaultRangeRef.current.to
   const [dateFrom, setDateFrom] = useState(searchParams.get('from') || DEF_FROM)
   const [dateTo, setDateTo] = useState(searchParams.get('to') || DEF_TO)
-  /** 排序：默认按创建时间倒序（最新单在最上面），点表头切换 */
   const [sortBy, setSortBy] = useState(() => {
     const s = searchParams.get('sort') || ''
     return SORT_KEYS.includes(s) ? s : 'createtime'
@@ -107,27 +70,17 @@ export default function Orders() {
   const [sortDir, setSortDir] = useState<SortDir>(searchParams.get('dir') === 'asc' ? 'asc' : 'desc')
   const [loading, setLoading] = useState(true)
   const [receipt, setReceipt] = useState<string | null>(null)
-  /** 订单详情弹窗：展示订单字段与续租记录（系统操作 #105 查询续租记录） */
   const [detailOrder, setDetailOrder] = useState<Order | null>(null)
-  /** 换车 / 改期弹窗 */
   const [changeOrder, setChangeOrder] = useState<Order | null>(null)
   const [appointmentsOpen, setAppointmentsOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
-  /** 到期/逾期预警。与列表筛选无关，独立拉取：换页换条件不该让它闪一下。 */
   const [warn, setWarn] = useState<WarningSummary | null>(null)
-  /** 服务端分页状态：页码从 1 开始，total 由后端统计 */
   const [page, setPage] = useState(() => Math.max(1, Number(searchParams.get('page')) || 1))
   const [pageSize, setPageSize] = useState(() => Number(searchParams.get('size')) || DEFAULT_PAGE_SIZE)
   const [total, setTotal] = useState(0)
-  /** 页面级页签：list=订单列表（原整页内容），create=创建订单（原独立页并入） */
   const [view, setView] = useState<'list' | 'create'>(() =>
     searchParams.get('view') === 'create' && hasRole([ROLE.RECEPTION]) ? 'create' : 'list'
   )
-  /**
-   * 取车弹窗：交车 = 验车留证 + 状态转「租赁中」。
-   * 只对「已支付」且前台可见；后端还会再校验一遍（缺照片或电量直接 400），
-   * 所以这里的表单不是"建议"，而是必须填完才能把车放出去。
-   */
   const [pickup, setPickup] = useState<Order | null>(null)
   const [pickupForm, setPickupForm] = useState<{ battery: string; note: string; photos: string[] }>(
     { battery: '', note: '', photos: [] })
@@ -157,10 +110,6 @@ export default function Orders() {
     }
   }
 
-  /**
-   * 拉到期预警。失败不打断列表：预警是辅助信息，挂了就整块不显示，
-   * 不弹 toast 抢主流程的错误提示位（后端不可用时列表自己会报错）。
-   */
   const loadWarnings = async () => {
     try {
       const res: any = await orderApi.warnings(3)
@@ -170,22 +119,13 @@ export default function Orders() {
     }
   }
 
-  // 顶栏全局搜索会带上 ?q=，进入页面后自动作为筛选条件。
-  // 页码归位（setPage(1)）写在各个筛选控件的事件里，而不是再挂一个 effect：
-  // 两个 effect 会同一次渲染各发一次请求，页码变化时会看到列表闪一下。
   useEffect(() => { load() }, [status, keyword, dateFrom, dateTo, sortBy, sortDir, page, pageSize])
 
-  // 预警只在进页面时拉一次：它不是分页数据，跟着翻页重拉纯属浪费。
-  // 财务只读订单（预警接口仅管理员/前台可用），因此对财务直接跳过，避免每次进页面都吃一次 403。
   useEffect(() => {
     if (hasRole([ROLE.ADMIN, ROLE.RECEPTION])) loadWarnings()
     else setWarn(null)
   }, [hasRole])
 
-  /**
-   * 把当前筛选/排序/页码写回地址栏（replace，不往浏览历史里堆记录）。
-   * 只写非默认值，地址栏保持干净：默认状态就是 /orders，而不是 /orders?sort=createtime&dir=desc&page=1。
-   */
   useEffect(() => {
     const next = new URLSearchParams()
     if (view === 'create') next.set('view', 'create')
@@ -198,10 +138,8 @@ export default function Orders() {
     if (page > 1) next.set('page', String(page))
     if (pageSize !== DEFAULT_PAGE_SIZE) next.set('size', String(pageSize))
     setSearchParams(next, { replace: true })
-    // setSearchParams 是稳定引用，不进依赖表；view 变化要同步（切到创建页签时保留不了筛选，属预期）
   }, [view, keyword, status, dateFrom, dateTo, sortBy, sortDir, page, pageSize, setSearchParams])
 
-  /** 翻页后把视线带回表头：否则第 10 页点「下一页」，人还停在上一页的滚动位置上 */
   const tableTopRef = useRef<HTMLDivElement>(null)
   const prevPageRef = useRef(page)
   useEffect(() => {
@@ -210,7 +148,6 @@ export default function Orders() {
     tableTopRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }, [page])
 
-  /** 点表头：同列翻转方向，换列则按「新列从大到小」的默认方向 */
   const toggleSort = (key: string) => {
     if (key === sortBy) {
       setSortDir(d => (d === 'asc' ? 'desc' : 'asc'))
@@ -274,7 +211,6 @@ export default function Orders() {
     } catch (e: any) { toast(e?.message || '获取小票失败', 'error') }
   }
 
-  /** 打开取车弹窗：把已登记过的取车验车带出来，避免同一台车重复拍一遍 */
   const openPickup = async (o: Order) => {
     setPickup(o)
     setPickupForm({ battery: '', note: '', photos: [] })
@@ -290,13 +226,11 @@ export default function Orders() {
         })
       }
     } catch {
-      // 读不到旧记录不挡流程：照样能登记，后端确认取车时会再校验一次
     } finally {
       setPickupLoading(false)
     }
   }
 
-  /** 取车照片上传：先压缩再落盘，文件名由后端按「订单 + 阶段」生成 */
   const uploadPickupPhoto = async (file?: File | null) => {
     if (!file || !pickup) return
     if (pickupForm.photos.length >= 3) { toast('取车验车最多 3 张照片', 'warning'); return }
@@ -314,11 +248,6 @@ export default function Orders() {
     }
   }
 
-  /**
-   * 提交取车：先落库验车快照，confirmStart=true 时紧接着把订单转「租赁中」。
-   * 前端先挡一道（照片/电量），是为了把话说在按钮上而不是让人点了才挨一次 400；
-   * 真正的门槛在后端，绕过界面直接调接口一样会被拦。
-   */
   const submitPickup = async (confirmStart: boolean) => {
     if (!pickup) return
     if (confirmStart) {
@@ -351,7 +280,6 @@ export default function Orders() {
     }
   }
 
-  /** 订单明细导出（需求 4.2.4）：按当前筛选条件导出，便于对账与归档 */
   const handleExport = async () => {
     setExporting(true)
     try {
@@ -395,8 +323,8 @@ export default function Orders() {
         </div>
       )}
 
-      {/* 到期/逾期预警（系统操作 #6）：只在有单子要跟进时出现，没有就整块不渲染——
-          常驻一条「0 笔逾期」会把真正要处理的单子淹掉。 */}
+      {
+}
       {view === 'list' && warn && warn.total > 0 && (
         <div className={`callout ${warn.overdueCount > 0 ? 'callout-danger' : 'callout-warning'}`}
              style={{ marginBottom: 12, alignItems: 'flex-start' }}>
@@ -436,7 +364,7 @@ export default function Orders() {
       )}
 
       <div className="toolbar">
-        {/* 页签即入口：前台在「订单列表 / 创建订单」间切换；管理员只做查询，不显示页签 */}
+        {}
         {canOperate && (
           <div className="tab-switch">
             <button className={`tab-btn ${view === 'list' ? 'active' : ''}`} onClick={() => setView('list')}>
@@ -500,7 +428,7 @@ export default function Orders() {
                 </tr>
               </thead>
               <tbody>
-                {/* 首次加载用占位行顶住高度：数据回来时表格不再从一行文字「长」出来 */}
+                {}
                 {loading && list.length === 0 && <SkeletonRows cols={9} rows={6} />}
                 {list.map(o => (
                   <tr key={o.orderId}>
@@ -525,14 +453,11 @@ export default function Orders() {
                     <td>
                       {(() => {
                         const ops: any[] = []
-                        // 详情常驻：任何状态的订单都要能查字段与续租记录（需求 4.2.4 订单查询）
                         ops.push({ key: 'detail', label: '详情', icon: 'orders', tone: 'default', onClick: () => setDetailOrder(o) })
-                        // 取车是柜台交车的必经动作：留在「已支付」不点取车，计费起点就永远说不清
                         if (canOperate && o.orderStatus === '已支付')
                           ops.push({ key: 'pickup', label: '取车', icon: 'camera', tone: 'primary', onClick: () => openPickup(o) })
                         if (canOperate && (o.orderStatus === '已支付' || o.orderStatus === '租赁中'))
                           ops.push({ key: 'renew', label: '续租', icon: 'refresh', tone: 'primary', onClick: () => handleRenewal(o.orderId) })
-                        // 换车/改期只对「待支付 / 已支付」开放（后端同口径）
                         if (canOperate && (o.orderStatus === '待支付' || o.orderStatus === '已支付'))
                           ops.push({ key: 'change', label: '变更', icon: 'refresh', tone: 'default', onClick: () => setChangeOrder(o) })
                         ops.push({ key: 'receipt', label: '小票', icon: 'print', tone: 'default', onClick: () => handlePrint(o.orderId) })
@@ -593,7 +518,7 @@ export default function Orders() {
         />
       )}
 
-      {/* 取车验车：交车留证的唯一入口。缺照片或电量，后端不放车 */}
+      {}
       {pickup && (
         <div className="modal-overlay" onClick={() => !pickupSaving && setPickup(null)}>
           <div className="modal modal-lg" onClick={e => e.stopPropagation()}>

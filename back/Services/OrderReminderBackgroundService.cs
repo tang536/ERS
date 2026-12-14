@@ -1,13 +1,9 @@
 using ERental.Data;
 using Microsoft.EntityFrameworkCore;
 
+// 后台任务：每 10 分钟扫一次逾期、到期、待支付等节点并推送提醒。
 namespace ERental.Services;
 
-/// <summary>
-/// 租期提醒后台服务：每 10 分钟扫描一次「已逾期 / 24 小时内到期」的活跃订单，
-/// 写进管理员与前台的站内消息队列。消息按订单号做幂等（uk_msg_biz），
-/// 重复扫描只刷新内容，不重复堆积；已读状态保持不变，避免每 10 分钟把消息重新标未读。
-/// </summary>
 public class OrderReminderBackgroundService(
     IServiceScopeFactory scopeFactory,
     ILogger<OrderReminderBackgroundService> logger) : BackgroundService
@@ -41,7 +37,6 @@ public class OrderReminderBackgroundService(
             }
             catch (Exception ex)
             {
-                //后台任务不能因为一次数据库抖动把整个进程带崩，下一轮继续
                 logger.LogWarning(ex, "租期提醒扫描失败，将在下一轮重试");
             }
 
@@ -72,8 +67,6 @@ public class OrderReminderBackgroundService(
             .ToListAsync(ct);
         if (staffIds.Count == 0) return;
 
-        // 按到期时间分页扫描全部匹配订单。不能只 Take(50)：逾期订单会一直留在结果集里，
-        // 每轮都占满前 50 个名额，后面的订单永远收不到提醒。
         var offset = 0;
         var processed = 0;
         while (true)
